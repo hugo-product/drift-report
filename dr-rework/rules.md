@@ -5,7 +5,7 @@ You are doing one **Lot** of a rework: a set of **Decisions** the owner settled,
 ## Before touching a file
 
 - Read the packet whole: the Decisions and the owner's words on each (a note is part of the Decision), the **Target** when the Lot rebuilds a **Family**, the components, the files.
-- Read the files the packet names. If a file is gone, a component has changed shape, or a Decision no longer matches what is there, stop and reply `blocked:` with what changed.
+- Read the files the packet names. A file listed under "Since the plan was cut" was removed or moved by an earlier Lot: leave it out. If any other file is gone, a component has changed shape, or a Decision no longer matches what is there, stop and reply `blocked:` with what changed.
 - If the packet says there is no Target for a rebuild, stop and reply `blocked:`.
 
 ## Doing it
@@ -35,7 +35,7 @@ Replace each value by the one the Decision names, in the files the packet lists,
 
 ## Checking
 
-- Run the checks the project's rules ask for (types, lint, the tests that cover the files you touched). Leave no more type errors than you found.
+- Run the checks the project's rules ask for (types, lint, the tests that cover the files you touched). Leave no more type errors than you found. If the count grows for a reason that is not the Lot's (the project's types are not installed, so every new element counts), do not work around it: say so in your reply, with the numbers.
 - Follow the Lot's "Check". If you can open the stories or the screens (a Storybook or an app already running, your own browser tab, never the owner's, never signing in anywhere), look at each component touched on both sides of the breakpoints the change touches.
 - Do not commit, push or open a review. Do not start another Lot.
 

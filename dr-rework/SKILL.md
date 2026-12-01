@@ -27,7 +27,7 @@ Never pick a later Lot because it looks easier, and never go on to the next Lot 
    node DR/lot.mjs start <lot id>
    ```
 
-   It draws the Lot's components as they are, counts the type errors, and marks the Lot in progress. It refuses a Lot whose dependencies are not done, or when another Lot is open. If it warns that files were uncommitted before the Lot started, tell the owner and ask whether to go on: those changes cannot be told apart from the Lot's own.
+   It draws the Lot's components as they are, counts the type errors, and marks the Lot in progress. It refuses a Lot whose dependencies are not done, or when another Lot is open. If it warns that files were uncommitted before the Lot started, or that earlier Lots are not done (`outOfOrder`), tell the owner and ask whether to go on.
 
 2. **Where the work goes.** Follow the project's working rules (`workingRules` in `.dr/settings.json`, and the project's own instruction files, which win over anything here). When they say nothing: work on a branch named `dr/rework` (create it from the current branch if it does not exist), one commit per Lot, never a push.
 
@@ -43,7 +43,7 @@ Never pick a later Lot because it looks easier, and never go on to the next Lot 
    node DR/lot.mjs close <lot id>
    ```
 
-   It counts the type errors again, scans the project again, draws the components again and writes the review page (before beside after). It refuses to close when there are more type errors than before: send the errors it prints back to a sub-agent with the same packet, then close again. Do not pass `--force` unless the owner says so.
+   It counts the type errors again, scans the project again, draws the components again with the props they had before, and writes the review page (before beside after). It refuses to close when there are more type errors than before: send the errors it prints back to a sub-agent with the same packet, then close again. When it notes that every added error is of a kind the project already had, the cause may be the project's type set-up and not the Lot: put that to the owner. `--force` is passed only when the owner says so.
 
 6. **Report**, in the owner's words: what changed on screen (from the agent's reply); the review page to open; how many drawings changed, are gone or are new; anything changed outside the Lot's files (the script names it: say it plainly, it may be a mistake); the type errors before and after. Then commit as the project's rules say, and name the next Lot. Stop there unless the owner asked for `all`.
 

@@ -56,7 +56,12 @@ function typeErrors() {
   const result = spawnSync(bin, ["--noEmit", "-p", ".", "--pretty", "false"], { cwd: root, encoding: "utf8", timeout: 600000, maxBuffer: 64e6 });
   if (result.error) return null;
   const errors = `${result.stdout ?? ""}\n${result.stderr ?? ""}`.split("\n").filter((text) => /error TS\d+/.test(text));
-  return { count: errors.length, first: errors.slice(0, 8) };
+  const byCode = {};
+  for (const text of errors) {
+    const code = /error (TS\d+)/.exec(text)[1];
+    byCode[code] = (byCode[code] ?? 0) + 1;
+  }
+  return { count: errors.length, byCode, first: errors.slice(0, 8) };
 }
 
 // ---- Drawings -------------------------------------------------------------------
@@ -68,11 +73,11 @@ function componentIdsOf(lot, graph) {
   for (const node of graph.nodes) if (node.kind === "component" && files.has(node.file)) ids.add(node.id);
   return ids;
 }
-async function draw(lot, runDir, extraIds = []) {
+async function draw(lot, runDir, extraIds = [], sameProps = null) {
   const graph = readJson(path.join(runDir, "graph.json"));
   const only = new Set([...componentIdsOf(lot, graph), ...extraIds].filter((id) => graph.nodes.some((node) => node.id === id)));
   if (!only.size) return { css: "", renders: [], note: "This Lot names no component to draw." };
-  const result = renderComponents({ root, runDir, settings, only });
+  const result = renderComponents({ root, runDir, settings, only, sameProps });
   if (result.unavailable) return { css: "", renders: [], note: result.unavailable };
   const classFacts = readJson(path.join(runDir, "facts", "classes.json"), { byFile: {} });
   const css = await buildCss({ root, settings, runDir, classes: [...Object.values(classFacts.byFile ?? {}).flatMap((byToken) => Object.keys(byToken)), ...result.renders.flatMap((render) => classesInHtml(render.html))] });
@@ -176,6 +181,7 @@ if (command === "status") {
   if (readOnly.length) stop(`${lot.id} names read-only files (${readOnly.slice(0, 4).join(", ")}). Cut the plan again: plan.mjs --replan`);
   const run = resolveRun([], root);
   const lotDir = path.join(planDir, lot.id);
+  const earlier = lots.filter((item) => item.status !== "done" && item.id !== lot.id && (item.order ?? 0) < (lot.order ?? 0));
   const resumed = lot.status === "in-progress" && fs.existsSync(path.join(lotDir, "before.json"));
   if (!resumed) {
     const before = await draw(lot, run.dir);
@@ -184,14 +190,28 @@ if (command === "status") {
     const uncommitted = git(["status", "--porcelain"], root).split("\n").filter((text) => text && !text.includes(`${DR_DIR}/`));
     lot.status = "in-progress";
     lot.startedAt = today();
-    lot.baseline = { head: git(["rev-parse", "HEAD"], root) || null, branch: git(["rev-parse", "--abbrev-ref", "HEAD"], root) || null, typeErrors: types?.count ?? null, uncommittedAtStart: uncommitted.length, drawn: before.renders.filter((render) => render.label === "usual").length };
+    lot.baseline = { head: git(["rev-parse", "HEAD"], root) || null, branch: git(["rev-parse", "--abbrev-ref", "HEAD"], root) || null, typeErrors: types?.count ?? null, typeErrorsByCode: types?.byCode ?? null, uncommittedAtStart: uncommitted.length, drawn: before.renders.filter((render) => render.label === "usual").length };
+    // A file an earlier Lot removed is no longer this Lot's to change: the packet says so,
+    // so that its absence is not taken for a surprise.
+    const gone = (lot.files ?? []).filter((file) => !fs.existsSync(path.join(root, file)));
+    if (gone.length) {
+      lot.filesGone = [...new Set([...(lot.filesGone ?? []), ...gone])];
+      lot.files = lot.files.filter((file) => !gone.includes(file));
+      const packetFile = lot.packet ? path.join(root, lot.packet) : null;
+      if (packetFile && fs.existsSync(packetFile)) {
+        const text = fs.readFileSync(packetFile, "utf8").replace(/\n## Since the plan was cut[\s\S]*$/, "\n");
+        writeText(packetFile, `${text.trimEnd()}\n\n## Since the plan was cut\n\nThese files, named above, no longer exist: an earlier Lot removed or moved them. Leave them out; what they held is not this Lot's to change. If a component this Lot needs went with them, reply \`blocked:\`.\n\n${lot.filesGone.map((file) => `- \`${file}\``).join("\n")}\n`);
+      }
+    }
     lot.componentIds = [...new Set(before.renders.map((render) => render.id))];
     saveLots();
   }
   out({
     started: lot.id, resumed, title: lot.title, packet: lot.packet,
     files: (lot.files ?? []).length, decisions: (lot.decisions ?? []).length,
-    baseline: lot.baseline,
+    baseline: { ...lot.baseline, typeErrorsByCode: undefined },
+    ...(earlier.length ? { outOfOrder: `Lots are cut to be done in order, and ${earlier.map((item) => item.id).join(", ")} come${earlier.length === 1 ? "s" : ""} before this one and ${earlier.length === 1 ? "is" : "are"} not done: a value or a file this Lot moves may be what ${earlier.length === 1 ? "it expects" : "they expect"} to find.` } : {}),
+    ...((lot.filesGone ?? []).length ? { filesGone: `${lot.filesGone.length} file(s) the plan named no longer exist (an earlier Lot removed them); the packet now says so.` } : {}),
     ...(lot.baseline.typeErrors == null ? { note: "No type check is available here (no tsconfig.json or no `tsc` in node_modules): the Lot will be closed without that gate." } : {}),
     ...(lot.baseline.uncommittedAtStart ? { warning: `${lot.baseline.uncommittedAtStart} file(s) were uncommitted before the Lot started: they cannot be told apart from the Lot's own changes.` } : {}),
     then: `Do the Lot from its packet, then: lot.mjs close ${lot.id}`,
@@ -205,7 +225,18 @@ if (command === "status") {
   // 1. Types: never more errors than before.
   const types = lot.baseline?.typeErrors == null ? null : typeErrors();
   if (types && types.count > lot.baseline.typeErrors && !force) {
-    out({ closed: false, why: "There are more type errors than before the Lot.", typeErrors: { before: lot.baseline.typeErrors, after: types.count }, first: types.first, then: `Fix them, then close again. (lot.mjs close ${lot.id} --force closes anyway and records it.)` });
+    // Which kinds of error grew. When every added error is of a kind the project already had
+    // many of, the cause may be the project's type set-up (a missing @types package makes every
+    // new element count), not the Lot: that is the owner's call, never decided here.
+    const was = lot.baseline.typeErrorsByCode ?? {};
+    const added = Object.fromEntries(Object.entries(types.byCode).map(([code, count]) => [code, count - (was[code] ?? 0)]).filter(([, count]) => count > 0));
+    const newKinds = Object.keys(added).filter((code) => !was[code]);
+    out({
+      closed: false, why: "There are more type errors than before the Lot.",
+      typeErrors: { before: lot.baseline.typeErrors, after: types.count }, added, newKinds, first: types.first,
+      ...(lot.baseline.typeErrorsByCode && !newKinds.length ? { note: "Every added error is of a kind the project already had before the Lot. It may come from the project's type set-up rather than from the Lot: tell the owner; closing anyway (--force) is theirs to choose." } : {}),
+      then: `Fix them, then close again. (lot.mjs close ${lot.id} --force closes anyway and records it.)`,
+    });
     process.exit(2);
   }
   // 2. The project as it is now.
@@ -220,7 +251,9 @@ if (command === "status") {
   const changedFiles = lot.baseline?.head ? [...new Set([...git(["diff", "--name-only", lot.baseline.head], root).split("\n"), ...git(["ls-files", "--others", "--exclude-standard"], root).split("\n")].filter(Boolean))] : [];
   const added = graph.nodes.filter((node) => node.kind === "component" && changedFiles.includes(node.file)).map((node) => node.id);
   const before = readJson(path.join(lotDir, "before.json"), { css: "", renders: [] });
-  const after = await draw({ ...lot, componentIds: lot.componentIds ?? [] }, run.dir, added);
+  // Drawn with the props each component was drawn with before the Lot, where it still takes them.
+  const propsBefore = new Map(before.renders.filter((render) => render.label === "usual" && render.props).map((render) => [render.name, render.props]));
+  const after = await draw({ ...lot, componentIds: lot.componentIds ?? [] }, run.dir, added, propsBefore);
   writeJson(path.join(lotDir, "after.json"), { run: run.id, ...after });
   const was = signatures(before);
   const is = signatures(after);
@@ -237,7 +270,24 @@ if (command === "status") {
     else if (now.signature === entry.signature) unchanged += 1;
     else rows.push({ kind: "changed", ...base, before: entry.render.html ?? null, whyBefore: entry.render.why, after: now.render.html ?? null, whyAfter: now.render.why, outside: lot.kind !== "tokens" && !lotFiles.has(base.file) });
   }
-  for (const [key, entry] of is) if (!was.has(key)) rows.push({ kind: "new", name: entry.render.name, label: entry.render.label, file: fileOf(entry.render.id), after: entry.render.html ?? null, whyAfter: entry.render.why });
+  for (const [key, entry] of is) if (!was.has(key)) rows.push({ kind: "new", name: entry.render.name, label: entry.render.label, file: fileOf(entry.render.id), after: entry.render.html ?? null, whyAfter: entry.render.why, signature: entry.signature });
+  // A component that moved to another file is the same component: pair what is gone
+  // with what is new under the same name, and show it as changed (or leave it out when
+  // it draws the same).
+  for (const gone of rows.filter((row) => row.kind === "gone")) {
+    const moved = rows.find((row) => row.kind === "new" && row.name === gone.name && row.label === gone.label && !row.paired);
+    if (!moved) continue;
+    moved.paired = true;
+    const same = was.get([...was.keys()].find((key) => was.get(key).render.name === gone.name && was.get(key).render.label === gone.label && fileOf(was.get(key).render.id) === gone.file))?.signature === moved.signature;
+    Object.assign(gone, { kind: same ? "moved-unchanged" : "changed", after: moved.after, whyAfter: moved.whyAfter, file: `${gone.file} → ${moved.file}` });
+  }
+  for (let index = rows.length - 1; index >= 0; index -= 1) {
+    if (rows[index].paired) rows.splice(index, 1);
+    else if (rows[index].kind === "moved-unchanged") {
+      rows.splice(index, 1);
+      unchanged += 1;
+    } else delete rows[index].signature;
+  }
   const reviewFile = path.join(lotDir, "review.html");
   writeText(reviewFile, reviewPage(lot, before, after, rows));
   // 4. The ledger and the plan.

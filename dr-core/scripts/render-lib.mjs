@@ -181,8 +181,11 @@ const shownProps = (props) => Object.fromEntries(Object.entries(props).map(([key
 // ---- Rendering -----------------------------------------------------------------
 
 // Renders the components of a Run. `only` narrows to a set of component ids.
+// `sameProps` (component name -> the props of an earlier usual render, as that render
+// recorded them) draws a component with the props it was drawn with before, so that
+// two drawings differ only by what the code draws, not by which props the app passes most today.
 // Returns { renders: [{ id, name, label, props, ok, html | why, approx? }], rendered, failed }.
-export function renderComponents({ root, runDir, settings, only = null, variants = true }) {
+export function renderComponents({ root, runDir, settings, only = null, variants = true, sameProps = null }) {
   const ts = loadTypeScript(root);
   const projectRequire = Module.createRequire(path.join(root, "package.json"));
   let React;
@@ -216,6 +219,12 @@ export function renderComponents({ root, runDir, settings, only = null, variants
     for (const node of components) {
       const base = { id: node.id, name: node.name };
       const made = usualProps(node);
+      const earlier = sameProps?.get(node.name);
+      if (earlier && !made.error) {
+        const declared = new Set((node.data?.props ?? []).map((prop) => prop.name));
+        const kept = Object.fromEntries(Object.entries(earlier).filter(([name]) => !declared.size || declared.has(name)).map(([name, value]) => [name, value === "fn" ? () => {} : value]));
+        made.props = { ...made.props, ...kept };
+      }
       let Component = null;
       let why = made.error ?? null;
       if (!why) {
