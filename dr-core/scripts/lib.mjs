@@ -40,7 +40,7 @@ export function writeText(file, text) {
 
 export function loadSettings(root = projectRoot()) {
   const file = path.join(root, DR_DIR, "settings.json");
-  if (!fs.existsSync(file)) fail(`no ${DR_DIR}/settings.json here. Run /dr-init first.`);
+  if (!fs.existsSync(file)) fail(`no ${DR_DIR}/settings.json here. Run /dr first: it sets the project up.`);
   return readJson(file);
 }
 
@@ -81,7 +81,7 @@ export function resolveRun(argv = process.argv.slice(2), root = projectRoot()) {
   const index = argv.indexOf("--run");
   const runs = listRuns(root);
   const id = index >= 0 ? argv[index + 1] : runs.at(-1);
-  if (!id || !runs.includes(id)) fail("no run found. Run /dr-scan first.");
+  if (!id || !runs.includes(id)) fail("no run found. Run /dr-audit first.");
   return { id, dir: path.join(runsDir(root), id) };
 }
 
@@ -360,6 +360,7 @@ export function filesOfFinding(finding, nodesById = new Map()) {
   }
   for (const item of finding.evidence ?? []) add(item?.file);
   for (const item of Array.isArray(finding.data?.files) ? finding.data.files : []) add(typeof item === "string" ? item : item?.file);
+  for (const item of Array.isArray(finding.data?.where) ? finding.data.where : []) add(item); // every file a value sits in, beyond the evidence shown
   return [...files].sort();
 }
 

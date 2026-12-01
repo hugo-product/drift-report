@@ -7,7 +7,7 @@
 // Writes .dr/runs/<id>/findings/stories.json and reports/stories.md
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { loadSettings, resolveRun, readJson, writeText, finding, writeFindings, mdTable, countBy } from "./lib.mjs";
+import { loadSettings, resolveRun, readJson, writeText, finding, writeFindings, mdTable, countBy, familyIndex } from "./lib.mjs";
 
 const TABLE_CAP = 40;
 const EVIDENCE_CAP = 10;
@@ -314,9 +314,53 @@ for (const component of components) {
   }
 }
 
+// ---- story-title --------------------------------------------------------------
+
+// The Storybook tree the owner chose (`storyTree.template` in the Project settings,
+// for example "Components/{family}/{name}"): each story file has one place in it.
+// {zone}, {family}, {name} (the component's name) and {folder} (the folder of the
+// component's file) are filled in; a part that is empty is left out. With no
+// template, titles are not looked at.
+const template = typeof settings.storyTree?.template === "string" ? settings.storyTree.template.trim() : "";
+if (template) {
+  const families = familyIndex(run.dir, graph, settings);
+  for (const story of storyNodes) {
+    const component = story.data.component ? nodeById.get(story.data.component) : null;
+    const name = component?.name ?? String(story.data.componentName ?? "").split(".")[0] ?? "";
+    if (!name) continue; // a story file that names no component: nothing says where it goes
+    const fill = {
+      zone: (component ?? story).zone && (component ?? story).zone !== "unzoned" ? (component ?? story).zone : "",
+      family: component ? families.get(component.id) ?? "" : "",
+      name,
+      folder: path.posix.basename(path.posix.dirname((component ?? story).file)),
+    };
+    const words = (text) => String(text).replace(/[-_]+/g, " ").replace(/\b\w/g, (letter) => letter.toUpperCase());
+    const target = template.split("/").map((part) => part.replace(/\{(zone|family|name|folder)\}/g, (whole, key) => (key === "name" ? fill.name : words(fill[key])))).map((part) => part.trim()).filter(Boolean);
+    // A Family of one name ("Button" in Components/Button/Button) keeps one level.
+    const parts = target.filter((part, index) => index === 0 || part !== target[index - 1]);
+    const wanted = parts.join("/");
+    const current = typeof story.data.title === "string" ? story.data.title : null;
+    if (current === wanted) continue;
+    findings.push(finding({
+      kind: "story-title",
+      title: current ? `The stories of ${name} are titled "${current}"; the chosen tree puts them at "${wanted}"` : `The stories of ${name} have no title of their own; the chosen tree puts them at "${wanted}"`,
+      subject: [story.id],
+      zone: story.zone,
+      reach: component ? reachOf(component) : { screens: 0, uses: 0 },
+      confidence: 1,
+      evidence: [{ file: story.file, line: null, note: current ? `title: "${current}"` : "no `title` in the story file: Storybook makes one from the file's path" }],
+      options: [
+        { key: "retitle", label: `Set the title to "${wanted}"` },
+        { key: "keep", label: "Leave the title as it is" },
+      ],
+      data: { story: story.id, component: component?.id ?? null, current, target: wanted, template, readOnly: story.readOnly },
+    }));
+  }
+}
+
 // ---- Order and write --------------------------------------------------------
 
-const KINDS = ["story-missing", "story-orphan", "story-outdated-arg", "story-value-unused", "story-value-missing", "prop-value-unshown"];
+const KINDS = ["story-missing", "story-orphan", "story-outdated-arg", "story-value-unused", "story-value-missing", "prop-value-unshown", "story-title"];
 findings.sort((a, b) =>
   KINDS.indexOf(a.kind) - KINDS.indexOf(b.kind)
   || b.reach.screens - a.reach.screens
@@ -392,7 +436,7 @@ const report = [
   "",
   section(
     "Missing story: components",
-    "Components the app uses that no story names or renders, by **Reach**. Components with no call site are left to dr-components. Options: write a story, or keep.",
+    "Components the app uses that no story names or renders, by **Reach**. Components with no call site are left to the components audit. Options: write a story, or keep.",
     "story-missing",
     ["Component", "Zone", "Screens", "Call sites", "Read-only"],
     (item) => [nameOf(item.subject[0]), item.zone, item.reach.screens, item.reach.uses, item.data.readOnly ? "yes" : ""],
@@ -457,7 +501,7 @@ const report = [
   "- A prop left out at a call site takes its default value, which the scan does not know: a default can look unused.",
   "- Screens are counted per component, by following what renders it up to a screen. A component only reached through a value (a map of components, a lazy import the scan cannot follow) shows 0 screens.",
   "- A prop's default value counts as used by every call site that leaves the prop out, and as shown by every story that leaves the arg out. The default is read from the component's own parameter (`{ size = \"md\" }`) or from cva's `defaultVariants`; one set elsewhere is not seen.",
-  "- A component with no call site is not listed here; dr-components reports it as unused.",
+  "- A component with no call site is not listed here; the components audit reports it as unused.",
   "",
 ].join("\n");
 writeText(path.join(run.dir, "reports", "stories.md"), report);
