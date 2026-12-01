@@ -10,7 +10,7 @@ import fs from "node:fs";
 import path from "node:path";
 import {
   DR_DIR, projectRoot, loadSettings, loadTypeScript, git, walk, matchesAny, zoneOf, isReadOnly,
-  writeJson, runsDir, splitClass, tokenizeClasses, dirtyState,
+  writeJson, runsDir, splitClass, tokenizeClasses, dirtyState, importRules,
 } from "./lib.mjs";
 
 const SCANNER_VERSION = 2;
@@ -34,40 +34,9 @@ const fileSet = new Set(allFiles);
 
 // ---- Import resolution ------------------------------------------------------
 
-// The compiler options that say how an import is resolved. TypeScript reads the file
-// itself, so a `paths` or `baseUrl` that comes from a config reached through `extends`
-// is seen. No file of the project is listed for this (readDirectory answers nothing).
-const toRel = (abs) => path.relative(root, abs).split(path.sep).join("/") || ".";
-const tsconfig = (() => {
-  for (const name of ["tsconfig.json", "jsconfig.json"]) {
-    const file = path.join(root, name);
-    if (!fs.existsSync(file)) continue;
-    try {
-      const host = { ...ts.sys, readDirectory: () => [], onUnRecoverableConfigFileDiagnostic: () => {} };
-      const options = ts.getParsedCommandLineOfConfigFile(file, {}, host)?.options;
-      if (options) {
-        return {
-          file: name,
-          baseUrl: options.baseUrl ? toRel(options.baseUrl) : null,
-          pathsBase: toRel(options.baseUrl ?? options.pathsBasePath ?? root),
-          paths: options.paths ?? {},
-        };
-      }
-    } catch {
-      // fall through to the plain reading below
-    }
-    const plain = ts.readConfigFile(file, ts.sys.readFile).config?.compilerOptions ?? {};
-    return { file: name, baseUrl: plain.baseUrl ?? null, pathsBase: plain.baseUrl ?? ".", paths: plain.paths ?? {} };
-  }
-  return { file: null, baseUrl: null, pathsBase: ".", paths: {} };
-})();
-const baseUrl = tsconfig.baseUrl;
-// `aliases` in the Project settings has the shape of `paths` (targets from the project
-// root) and covers an alias set in a bundler config, which the scan does not read.
-const aliasRules = [
-  ...Object.entries(settings.aliases ?? {}).map(([pattern, targets]) => ({ pattern, targets: [].concat(targets), base: "." })),
-  ...Object.entries(tsconfig.paths).map(([pattern, targets]) => ({ pattern, targets, base: tsconfig.pathsBase })),
-].sort((a, b) => b.pattern.length - a.pattern.length);
+// How an import is resolved: tsconfig or jsconfig (through `extends`), then the
+// `aliases` of the Project settings (see importRules in lib.mjs).
+const { baseUrl, aliasRules } = importRules(root, settings, ts);
 // The first folder of each source directory: a bare import that starts with one of
 // them ("components/ui/button") is the project's own code, not a package.
 const sourceRoots = new Set((settings.sourceDirs ?? []).map((dir) => dir.split("/")[0]).filter(Boolean));

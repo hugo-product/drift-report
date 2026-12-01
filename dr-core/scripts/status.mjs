@@ -7,7 +7,7 @@ import fs from "node:fs";
 import path from "node:path";
 import {
   DR_DIR, projectRoot, listRuns, runsDir, readJson, git, dirtyState, changedBetween,
-  matchesAny, offersChoice, isJudged, statusOfFinding, classOf, policyOf, out,
+  matchesAny, offersChoice, isJudged, statusOfFinding, classOf, policyOf, policyCovers, underRule, out,
 } from "./lib.mjs";
 
 const root = projectRoot();
@@ -79,11 +79,8 @@ const entries = Object.values(ledger);
 const open = all.filter((finding) => statusOfFinding(finding, ledger) === "open");
 const folded = all.filter((finding) => statusOfFinding(finding, ledger) === "folded").length;
 // What a Policy could settle and none does yet, against what only the owner's eye can settle.
-const forPolicy = open.filter((finding) => classOf(finding) === "policy" && !policyOf(finding.kind, settings));
-const coveredByPolicy = open.filter((finding) => {
-  const policy = policyOf(finding.kind, settings);
-  return policy && !ledger[finding.id] && (finding.options ?? []).some((option) => option.key === policy.choice) && (finding.confidence ?? 1) >= policy.minConfidence;
-});
+const forPolicy = open.filter((finding) => underRule(finding, settings) && !policyOf(finding.kind, settings));
+const coveredByPolicy = open.filter((finding) => policyCovers(finding, settings, ledger));
 const forBoard = open.filter((finding) => !forPolicy.includes(finding) && !coveredByPolicy.includes(finding));
 const lots = readJson(path.join(root, DR_DIR, "plan", "lots.json"), { lots: [] }).lots ?? [];
 const inLot = new Set(lots.flatMap((lot) => lot.decisions ?? []));

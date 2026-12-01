@@ -449,6 +449,26 @@ export function policyOf(kind, settings = {}) {
   return null;
 }
 
+// Is this Finding one a rule can speak for? A policy-class Finding always; a divergence
+// only when the owner gave its whole kind a Policy and it is not one of the few of a
+// rule kind that always need the owner's eye.
+const MIXED_KINDS = new Set([...POLICY_KINDS, "raw-color"]);
+export function underRule(finding, settings = {}) {
+  if (classOf(finding) === "policy") return true;
+  return Boolean(policyOf(finding.kind, settings)) && !MIXED_KINDS.has(finding.kind);
+}
+
+// Does the Policy of its kind settle this Finding? Not when the owner pulled it out
+// (it has a ledger entry), not when it is not sure enough, not when the Policy says
+// "ask" (show each one), and not when the Finding is one of the few of a rule kind
+// that always need the owner's eye (no visible keyboard focus; a colour no token holds).
+export function policyCovers(finding, settings = {}, ledger = {}) {
+  const policy = policyOf(finding.kind, settings);
+  if (!policy || policy.choice === "ask" || ledger[finding.id]) return false;
+  if (!underRule(finding, settings)) return false;
+  return (finding.options ?? []).some((option) => option.key === policy.choice) && (finding.confidence ?? 1) >= policy.minConfidence;
+}
+
 // ---- What a script prints -------------------------------------------------------
 
 // One compact line of JSON: what the model needs to act. A list longer than `cap`
@@ -569,4 +589,43 @@ export function lookSimilarity(a, b) {
   const exact = ratio(new Set(a), new Set(b));
   const properties = ratio(new Set(a.map((item) => axisOf(item)[0])), new Set(b.map((item) => axisOf(item)[0])));
   return (exact + properties) / 2;
+}
+
+// ---- How an import is resolved --------------------------------------------------
+
+// The compiler options that say how an import is resolved. TypeScript reads the file
+// itself, so a `paths` or `baseUrl` that comes from a config reached through `extends`
+// is seen. No file of the project is listed for this (readDirectory answers nothing).
+// `aliases` in the Project settings has the shape of `paths` (targets from the project
+// root) and covers an alias set in a bundler config, which is not read.
+// Returns { baseUrl, aliasRules: [{ pattern, targets[], base }] }, paths from the project root.
+export function importRules(root, settings, ts) {
+  const toRel = (abs) => path.relative(root, abs).split(path.sep).join("/") || ".";
+  let tsconfig = { baseUrl: null, pathsBase: ".", paths: {} };
+  for (const name of ["tsconfig.json", "jsconfig.json"]) {
+    const file = path.join(root, name);
+    if (!fs.existsSync(file)) continue;
+    try {
+      const host = { ...ts.sys, readDirectory: () => [], onUnRecoverableConfigFileDiagnostic: () => {} };
+      const options = ts.getParsedCommandLineOfConfigFile(file, {}, host)?.options;
+      if (options) {
+        tsconfig = {
+          baseUrl: options.baseUrl ? toRel(options.baseUrl) : null,
+          pathsBase: toRel(options.baseUrl ?? options.pathsBasePath ?? root),
+          paths: options.paths ?? {},
+        };
+        break;
+      }
+    } catch {
+      // fall through to the plain reading below
+    }
+    const plain = ts.readConfigFile(file, ts.sys.readFile).config?.compilerOptions ?? {};
+    tsconfig = { baseUrl: plain.baseUrl ?? null, pathsBase: plain.baseUrl ?? ".", paths: plain.paths ?? {} };
+    break;
+  }
+  const aliasRules = [
+    ...Object.entries(settings.aliases ?? {}).map(([pattern, targets]) => ({ pattern, targets: [].concat(targets), base: "." })),
+    ...Object.entries(tsconfig.paths).map(([pattern, targets]) => ({ pattern, targets, base: tsconfig.pathsBase })),
+  ].sort((a, b) => b.pattern.length - a.pattern.length);
+  return { baseUrl: tsconfig.baseUrl, aliasRules };
 }

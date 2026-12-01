@@ -9,7 +9,8 @@
 //   decisions.mjs set-many <file.json>          [{ findingId, choice, note }]
 //   decisions.mjs import <answers.json>         what the decision board saved: { policies, answers }
 //   decisions.mjs policy list                   the kinds a Policy can settle, with counts
-//   decisions.mjs policy set <kind> <optionKey | ask> [--min-confidence n]
+//   decisions.mjs policy set <kind> <optionKey | ask | unset> [--min-confidence n]
+//                                                  ask: show each one as a card; unset: no Policy
 //   decisions.mjs apply-policies                settle what the Policies cover
 //   decisions.mjs applied <findingId> [--lot id]
 //   decisions.mjs defer <findingId> --note "who or what is awaited"
@@ -20,7 +21,7 @@ import fs from "node:fs";
 import path from "node:path";
 import {
   DR_DIR, projectRoot, loadSettings, resolveRun, readJson, writeJson, writeText,
-  loadFindings, mdTable, countBy, argValue, familyIndex, inFocus, statusOfFinding, classOf, policyOf, out,
+  loadFindings, mdTable, countBy, argValue, familyIndex, inFocus, statusOfFinding, classOf, policyOf, policyCovers, underRule, out,
 } from "./lib.mjs";
 
 const root = projectRoot();
@@ -224,8 +225,7 @@ function policyRows(context, ledger, settings) {
   const open = context.findings.filter((finding) => statusOfFinding(finding, ledger.decisions) === "open");
   const kinds = new Map();
   for (const finding of open) {
-    const policy = policyOf(finding.kind, settings);
-    if (classOf(finding) !== "policy" && !policy) continue;
+    if (!underRule(finding, settings)) continue;
     if (!kinds.has(finding.kind)) kinds.set(finding.kind, []);
     kinds.get(finding.kind).push(finding);
   }
@@ -239,7 +239,7 @@ function policyRows(context, ledger, settings) {
       optionCounts.set(option.key, (optionCounts.get(option.key) ?? 0) + 1);
       if (!labels.has(option.key)) labels.set(option.key, option.label);
     }
-    const covered = policy ? list.filter((finding) => coveredBy(finding, policy)).length : 0;
+    const covered = policy ? list.filter((finding) => policyCovers(finding, settings, ledger.decisions)).length : 0;
     return {
       kind, open: list.length,
       options: [...optionCounts.keys()],
@@ -252,8 +252,6 @@ function policyRows(context, ledger, settings) {
     };
   }).sort((a, b) => b.open - a.open || a.kind.localeCompare(b.kind));
 }
-const coveredBy = (finding, policy) =>
-  (finding.options ?? []).some((option) => option.key === policy.choice) && (finding.confidence ?? 1) >= policy.minConfidence;
 
 function commandPolicy(sub, kind, choice) {
   const settings = loadSettings(root);
@@ -263,15 +261,16 @@ function commandPolicy(sub, kind, choice) {
     process.stdout.write(`${JSON.stringify({ run: context.run.id, kinds: rows.map(({ labels, ...row }) => row), labels: Object.fromEntries(rows.flatMap((row) => Object.entries(row.labels).map(([key, label]) => [`${row.kind}:${key}`, label.replace(/"[^"]*"|`[^`]*`/g, "…")]))) })}\n`);
     return;
   }
-  if (sub !== "set" || !kind || !choice) stop("usage: decisions.mjs policy list | policy set <kind> <optionKey | ask> [--min-confidence n]");
+  if (sub !== "set" || !kind || !choice) stop("usage: decisions.mjs policy list | policy set <kind> <optionKey | ask | unset> [--min-confidence n]");
   const minText = argValue("--min-confidence", argv);
   const min = minText === undefined ? undefined : Number(minText);
   if (min !== undefined && !(min >= 0 && min <= 1)) stop(`--min-confidence needs a number from 0 to 1, got "${minText}".`);
   setPolicies({ [kind]: min === undefined ? choice : { choice, minConfidence: min } });
-  print({ kind, policy: choice === "ask" ? null : choice, ...(min === undefined ? {} : { minConfidence: min }) });
+  print({ kind, policy: choice === "unset" ? null : choice, ...(min === undefined ? {} : { minConfidence: min }) });
 }
 
-// Writes Policies into the Project settings. "ask" removes the Policy of a kind.
+// Writes Policies into the Project settings. "ask" means "show me each one": the kind
+// is asked Finding by Finding, as cards. "unset" removes the Policy of a kind.
 function setPolicies(changes) {
   const settings = loadSettings(root);
   const suggestions = defaults.policySuggestions ?? {};
@@ -279,8 +278,12 @@ function setPolicies(changes) {
   for (const [kind, value] of Object.entries(changes ?? {})) {
     const choice = typeof value === "string" ? value : value?.choice;
     if (typeof choice !== "string" || !choice) stop(`${kind}: a Policy needs an option key, or "ask".`);
-    if (choice === "ask") {
+    if (choice === "unset") {
       delete policies[kind];
+      continue;
+    }
+    if (choice === "ask") {
+      policies[kind] = "ask";
       continue;
     }
     const min = typeof value === "object" && value.minConfidence !== undefined ? Number(value.minConfidence) : suggestions[kind]?.minConfidence ?? 0;
@@ -298,14 +301,14 @@ function applyPolicies() {
   const left = new Map();
   for (const finding of context.findings) {
     if (statusOfFinding(finding, ledger.decisions) !== "open") continue;
-    if (ledger.decisions[finding.id]) continue; // reopened by hand: pulled out of its Policy, asked one by one
     const policy = policyOf(finding.kind, settings);
-    if (!policy) continue;
-    if (coveredBy(finding, policy)) requests.push({ findingId: finding.id, choice: policy.choice, by: `policy:${finding.kind}` });
+    if (!policy || policy.choice === "ask" || !underRule(finding, settings)) continue;
+    // Not covered: pulled out by hand (reopened), not sure enough, or one that always needs the owner's eye.
+    if (policyCovers(finding, settings, ledger.decisions)) requests.push({ findingId: finding.id, choice: policy.choice, by: `policy:${finding.kind}` });
     else left.set(finding.kind, (left.get(finding.kind) ?? 0) + 1);
   }
   const done = requests.length ? commandSet(requests, false) : { recorded: 0, run: context.run.id, byChoice: {} };
-  return { settledByPolicy: done.recorded, byKind: Object.fromEntries(countBy(requests, (request) => request.by.slice(7))), notSureEnough: Object.fromEntries(left) };
+  return { settledByPolicy: done.recorded, byKind: Object.fromEntries(countBy(requests, (request) => request.by.slice(7))), leftAsCards: Object.fromEntries(left) };
 }
 
 // What the decision board saved: { run, policies: { kind: optionKey | "ask" }, answers: [{ findingId, choice, note }] }.
@@ -339,7 +342,7 @@ function commandImport(file) {
   print({
     run: context.run.id, ...(stale ? { note: stale } : {}),
     policiesSet, settledByOwner: recorded.recorded, byChoice: recorded.byChoice, deferred: defer.length,
-    settledByPolicy: applied.settledByPolicy, byPolicyKind: applied.byKind, notSureEnough: applied.notSureEnough,
+    settledByPolicy: applied.settledByPolicy, byPolicyKind: applied.byKind, leftAsCards: applied.leftAsCards,
     stillOpen: after.findings.filter((finding) => statusOfFinding(finding, ledger.decisions) === "open").length,
   });
 }
