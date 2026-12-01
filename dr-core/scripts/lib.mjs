@@ -396,6 +396,7 @@ export function familyIndex(runDir, graph, settings) {
   return index;
 }
 
+const SYSTEM_WIDE = /^(scale-|raw-color|recurring-value|token-|font-alias|breakpoint-oneoff|inline-style)/;
 // Does a Finding belong to a focus? The focus is one word or path from the owner:
 // a Zone, a Family, a component name, or part of a file path. Case does not matter.
 export function inFocus(finding, focus, { nodesById, families }) {
@@ -408,6 +409,9 @@ export function inFocus(finding, focus, { nodesById, families }) {
   }
   if (String(finding.data?.family ?? "").toLowerCase() === want) return true;
   if (want.length < 3) return false;
+  // Part of a path. A Finding about the whole system (a scale, a colour, a token) sits in many
+  // files and would match any word: it belongs to a path only when the focus is written as one.
+  if (SYSTEM_WIDE.test(finding.kind) && !want.includes("/")) return false;
   return filesOfFinding(finding, nodesById).some((file) => file.toLowerCase().includes(want));
 }
 

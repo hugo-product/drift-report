@@ -56,6 +56,16 @@ const meta = readJson(path.join(run.dir, "run.json"), {});
 // ---- What goes on the page ------------------------------------------------------
 
 const open = all.filter((finding) => statusOfFinding(finding, ledger) === "open" && inFocus(finding, focus, scope));
+// A focus that matches nothing at all is a word the audit does not know: say what it does know, and write no page.
+if (focus && !all.some((finding) => inFocus(finding, focus, scope))) {
+  out({
+    run: run.id, focus, matched: false,
+    families: [...new Set(families.values())].sort(),
+    zones: [...new Set(graph.nodes.map((node) => node.zone).filter(Boolean))].sort(),
+    note: "Nothing the audit found belongs to this focus. It takes a Zone, a Family, a component name or part of a path.",
+  }, 40);
+  process.exit(3);
+}
 // A card: a divergence, or a Finding its kind's Policy does not cover (not sure enough, pulled out, or "one by one").
 const isCard = (finding) => (underRule(finding, settings) ? Boolean(policyOf(finding.kind, settings)) && !policyCovers(finding, settings, ledger) : true);
 const byReach = (a, b) => (b.reach?.screens ?? 0) - (a.reach?.screens ?? 0) || (b.reach?.uses ?? 0) - (a.reach?.uses ?? 0) || a.id.localeCompare(b.id);

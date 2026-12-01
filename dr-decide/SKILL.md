@@ -28,7 +28,7 @@ The owner decides by looking, not by reading sentences: questions about how thin
 
    When the page cannot be reached from the owner's browser (a remote or cloud session), run it without `--serve`, give the path of `board.html` to open as a file, and ask for the path of the `dr-answers.json` it downloads.
 
-   With `--focus`, if nothing matches, say which Families and Zones exist and ask which was meant; do not guess.
+   With `--focus`, if nothing matches (`matched: false`), give the Families and Zones the script lists and ask which was meant; do not guess.
 
 3. **Record.** When the script exits (the owner pressed Save) or the owner gives a downloaded file:
 
