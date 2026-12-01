@@ -82,6 +82,23 @@ function shownValues(component) {
   return { values, dynamicProps, spreadArgs, customRender };
 }
 
+// The stories of a component that set no value for a prop: they show its default.
+function storiesLeavingOut(component, prop) {
+  const out = [];
+  for (const storyId of [...namedIn(component)].sort()) {
+    const story = nodeById.get(storyId);
+    if (!story) continue;
+    const meta = story.data.metaArgs ?? {};
+    if (prop in meta || "…" in meta) continue;
+    for (const entry of story.data.stories ?? []) {
+      const args = entry.args ?? {};
+      if (prop in args || "…" in args || entry.hasRender) continue;
+      out.push({ file: story.file, line: entry.line, note: `story ${entry.name} leaves ${prop} out, so it shows the default` });
+    }
+  }
+  return out;
+}
+
 const findings = [];
 
 // ---- story-missing ----------------------------------------------------------
@@ -208,14 +225,24 @@ for (const component of components) {
   for (const prop of component.data.props ?? []) {
     if (!prop.values?.length) continue;
     const declared = [...new Set(prop.values)];
-    const app = component.data.uses.props?.[prop.name] ?? { count: 0, dynamic: 0, values: {} };
-    const shownMap = shown.values.get(prop.name) ?? new Map();
+    const passed = component.data.uses.props?.[prop.name] ?? { count: 0, dynamic: 0, values: {} };
+    const shownMap = new Map(shown.values.get(prop.name) ?? []);
+    // A call site that leaves the prop out uses its default value, and so does a story
+    // that leaves the arg out: without this the default looks unused and unshown,
+    // while it is the value most of the app runs on.
+    const defaultValue = typeof prop.default === "string" && declared.includes(prop.default) ? prop.default : null;
+    const omitted = Math.max(0, (component.data.uses.callSites ?? 0) - passed.count);
+    const app = { ...passed, values: { ...(passed.values ?? {}) } };
+    if (defaultValue && omitted > 0) app.values[defaultValue] = (app.values[defaultValue] ?? 0) + omitted;
+    const storiesOmitting = defaultValue ? storiesLeavingOut(component, prop.name) : [];
+    if (defaultValue && storiesOmitting.length && !shownMap.has(defaultValue)) shownMap.set(defaultValue, storiesOmitting);
     const appHidden = app.dynamic > 0 || spreads > 0; // the app may pass a value the scan cannot read
     const storyHidden = shown.dynamicProps.has(prop.name) || shown.spreadArgs || shown.customRender || shownIn(component).length > 0;
     const appValues = Object.entries(app.values ?? {}).sort((a, b) => b[1] - a[1] || byText(a[0], b[0]));
     const common = {
       component: component.id, prop: prop.name, declaredValues: declared,
       appValues: Object.fromEntries(appValues), appCallSitesWithProp: app.count, appDynamic: app.dynamic, appSpreads: spreads,
+      defaultValue, appCallSitesLeavingItOut: omitted,
       storyValues: [...shownMap.keys()].sort(), readOnly: component.readOnly,
     };
 
@@ -428,7 +455,8 @@ const report = [
   "- A prop passed through a spread or built at run time is counted, not resolved: a value can look unused when the app passes it that way (lower confidence).",
   "- Only args are read from stories. A value set inside a story's own render function, or through spread args, is not seen.",
   "- A prop left out at a call site takes its default value, which the scan does not know: a default can look unused.",
-  "- Screens are counted per file through imports: every component in a reached file counts as reached.",
+  "- Screens are counted per component, by following what renders it up to a screen. A component only reached through a value (a map of components, a lazy import the scan cannot follow) shows 0 screens.",
+  "- A prop's default value counts as used by every call site that leaves the prop out, and as shown by every story that leaves the arg out. The default is read from the component's own parameter (`{ size = \"md\" }`) or from cva's `defaultVariants`; one set elsewhere is not seen.",
   "- A component with no call site is not listed here; dr-components reports it as unused.",
   "",
 ].join("\n");

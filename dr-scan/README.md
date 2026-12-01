@@ -10,6 +10,6 @@ Reads the whole project once with a script and writes the graph and raw facts ev
 | **Sub-agents** | None |
 | **Changes project code** | No |
 
-**Limits.** Syntax only: props from imported types, run-time class names and spread props are counted, not resolved. Reach is counted per file.
+**Limits.** Syntax only: props from imported types, run-time class names and spread props are counted, not resolved. The scan stops when more than 5% of the imports of the project's own code lead to no file, because every count after it would be wrong.
 
 Instructions for Claude: [SKILL.md](./SKILL.md). Shared rules and formats: [dr-core](../dr-core/).

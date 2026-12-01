@@ -242,7 +242,7 @@ lines.push(
   "## Limits",
   "",
   "- This page adds no check of its own: it counts and ranks the **Findings** of the other reports, whose limits apply.",
-  "- **Reach** is counted per file: every component in a file a screen imports counts as reached, so a component nothing renders can still show screens.",
+  "- **Reach** is counted per component, by following what renders it up to a screen. A component only reached through a value (a map of components, a lazy import the scan cannot follow) shows 0 screens.",
   "- A count comes from reading the code, not the screen. `/dr-render` measures what is really drawn.",
   "",
 );
