@@ -244,15 +244,16 @@ patterns.sort((a, b) =>
   b.screens - a.screens || b.members.length - a.members.length || b.files.length - a.files.length
   || byText(a.files.join("|"), b.files.join("|")) || byText(a.representative.join(" "), b.representative.join(" ")));
 
-// The id of a finding comes from its subject, the list of files. Two patterns
-// spread over exactly the same files would collide, so the later one also carries
-// its most telling classes.
-const subjectsSeen = new Set();
+// The id of a finding is anchored on the look of the Pattern (its tag and its most
+// common form), not on the list of files: a place where it recurs can be reworked or
+// removed without the question, and its Decision, changing identity. The subject
+// still lists the files. Two Patterns with the same most common form get a number.
+const looksSeen = new Map();
 const findings = patterns.map((pattern) => {
-  let subject = pattern.files.slice(0, SUBJECT_CAP);
-  if (subjectsSeen.has(subject.join("|"))) subject = [...subject, `look:${pattern.telling.join(" ")}`];
-  for (let extra = 2; subjectsSeen.has(subject.join("|")); extra += 1) subject = [...pattern.files.slice(0, SUBJECT_CAP), `look:${pattern.representative.join(" ")}`, `n:${extra}`];
-  subjectsSeen.add(subject.join("|"));
+  const subject = pattern.files.slice(0, SUBJECT_CAP);
+  const lookKey = `look:<${pattern.tag}> ${[...pattern.representative].sort(byText).join(" ")}`;
+  looksSeen.set(lookKey, (looksSeen.get(lookKey) ?? 0) + 1);
+  const idKey = looksSeen.get(lookKey) === 1 ? lookKey : `${lookKey}|n:${looksSeen.get(lookKey)}`;
   const firstPerFile = pattern.files.map((file) => pattern.members.find((member) => member.element.file === file));
   const evidence = [...firstPerFile, ...pattern.members.filter((member) => !firstPerFile.includes(member))].slice(0, EVIDENCE_CAP).map((member) => ({
     file: member.element.file, line: member.element.line,
@@ -263,6 +264,7 @@ const findings = patterns.map((pattern) => {
   options.push({ key: "keep", label: "Leave these places as they are" });
   const item = finding({
     kind: "pattern",
+    idKey,
     title: `<${pattern.tag}> with ${pattern.telling.join(", ")} recurs in ${pattern.members.length} places over ${pattern.files.length} files`,
     subject,
     zone: pattern.zone,

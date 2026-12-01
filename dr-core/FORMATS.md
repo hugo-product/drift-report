@@ -18,8 +18,8 @@ The contract between the scripts and the skills. Words in **bold** are defined i
     │   ├── classes.json     { byFile: { file: { classToken: count } }, arbitrary: [{ file, line, token }] }
     │   ├── raw-values.json  { code: [{ file, line, value, kind: "hex"|"color-fn", context: "class"|"string" }], css: [...], inlineStyles: [{ file, line, props }] }
     │   ├── tokens.json      { tokens: [{ name, category, theme, declarations: [{ file, line, scope, value }], uses: { utility, var, css, total }, files[] }], undeclared: [{ name, uses, files[] }] }
-    │   ├── elements.json    { elements: [{ file, line, tag, classes[], dynamic }] }   elements with 3+ static classes
-    │   └── files.json       { files: [{ file, zone, screens }], imports: { file: [file] } }
+    │   ├── elements.json    { elements: [{ file, line, tag, classes[], dynamic, owner }] }   elements with 3+ static classes; owner = the component they sit in, or null
+    │   └── files.json       { files: [{ file, zone, screens }], imports: { file: [file] }, unresolved: [{ file, spec }] }
     ├── findings/<skill>.json   { generatedBy, generatedAt, summary, findings[] }
     ├── work/                Briefs and intermediate data for judging agents
     ├── reports/<skill>.md   Reports for the owner, in the settings' report language
@@ -45,11 +45,14 @@ The contract between the scripts and the skills. Words in **bold** are defined i
   "referenceSystem": "shadcn-radix",
   "reportLanguage": "en",
   "workingRules": "Free text: branch rules, lot size limits, checks to run before a commit.",
+  "aliases": { "@/*": ["src/*"] },
   "familyWords": ["…"], "expectedStates": {}, "stateKinds": {}, "thresholds": {}
 }
 ```
 
-`screens.kind` is `next-app` (with `dir`), `globs` (with `include`) or `none`. The last four keys are optional and override `dr-core/defaults.json` key by key. The first **Zone** whose `include` matches a file wins; a file matching none is `unzoned`.
+`aliases` is optional and has the shape of tsconfig `paths`, with targets from the project root. The scan reads `paths` and `baseUrl` from `tsconfig.json` or `jsconfig.json` itself (also through `extends`); `aliases` is for one set in a bundler config only. The scan stops when more than 5% of the imports of the project's own code lead to no file.
+
+`screens.kind` is `next-app` (with `dir`), `globs` (with `include`) or `none`. The last four keys (`familyWords`, `expectedStates`, `stateKinds`, `thresholds`) are optional and override `dr-core/defaults.json` key by key. The first **Zone** whose `include` matches a file wins; a file matching none is `unzoned`.
 
 ## run.json
 
@@ -61,7 +64,7 @@ Node: `{ id, kind, name, file, line?, zone, readOnly, data }`.
 
 | kind | id | data |
 |---|---|---|
-| `component` | `c:<file>#<Name>` | `exportName`, `loc`, `props[{ name, optional, type, values[]\|null }]`, `extends[]`, `variants{ cvaName: { variant: [values] } }`, `uses{ callSites, files[], storyCallSites, spreads, props{ prop: { count, dynamic, values{ value: count } } } }`, `screens` (number of routes that render it, directly or through other components), `fileScreens` (routes that reach its file), `screenSample[]`, `stories[]` (story node ids naming it in `component:`), `shownIn[]?` (story node ids rendering it) |
+| `component` | `c:<file>#<Name>` | `exportName`, `loc`, `props[{ name, optional, type, values[]\|null, default? }]` (`default`: the value a call site gets when it leaves the prop out, when the component's own code says it), `extends[]`, `variants{ cvaName: { variant: [values] } }`, `uses{ callSites, files[], storyCallSites, spreads, props{ prop: { count, dynamic, values{ value: count } } } }`, `screens` (number of routes that render it, directly or through other components), `fileScreens` (routes that reach its file), `screenSample[]`, `stories[]` (story node ids naming it in `component:`), `shownIn[]?` (story node ids rendering it) |
 | `screen` | `s:<file>` | `route`, `screenKind` (`page`, `layout`, …), `files` |
 | `story` | `y:<file>` | `title`, `componentName`, `component` (component id or null), `metaArgs`, `tags[]`, `stories[{ name, line, args, tags[], hasPlay, hasRender }]` |
 | `token` | `t:<--name>` | `category`, `theme` (declared in `@theme`), `value`, `scopes[]`, `uses`, `files[]` |
@@ -73,11 +76,12 @@ Known limits of the scan, to repeat in reports where they matter:
 - Syntax only. Props that come from an imported type are listed under `extends`, not expanded.
 - `screens` is counted per component, by following who renders it up to a screen. A component only reached through a value (a map of components, a lazy import) shows 0 screens; `fileScreens` keeps the looser per-file count (every component of a file a screen imports).
 - A prop passed through a spread or built at run time is counted (`spreads`, `dynamic`), not resolved.
-- A class string built at run time (`bg-${tone}`) is not seen.
+- A class string built at run time (`bg-${tone}`) is not seen. Classes reached from a `className` through a name declared in the same file (a constant, a map, a `cva` recipe) are seen; classes kept in another file are not.
+- Compound components (`Menu.Item`, `Object.assign(Root, { List })`) are counted on their root or not at all.
 
 ## Finding
 
-Made with `finding()` from `lib.mjs`. The `id` is stable across **Runs** (kind + subject), so the **Decision ledger** can refer to it.
+Made with `finding()` from `lib.mjs`. The `id` is stable across **Runs** (kind + subject), so the **Decision ledger** can refer to it. A **Finding** about a group whose members come and go is anchored on what the group is, not on who is in it today, so removing or adding a member does not change its id: a `duplicate-candidate` on its base component (`data.base`), a `pattern` on its tag and most common form, a `state-inconsistent` on its **Family** and state. The `subject` still lists the members.
 
 ```json
 {

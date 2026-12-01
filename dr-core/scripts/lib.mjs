@@ -160,14 +160,17 @@ export function walk(root, dirs, exclude = []) {
 
 // A finding id is stable across runs: it depends on the kind and the subject,
 // never on counts or wording, so the decision ledger can refer to it.
+// A Finding about a group whose members come and go (look-alike components, the
+// places a Pattern recurs) passes `idKey`: what the group is anchored on. Its id then
+// survives a member being added or removed, and the subject still lists the members.
 export function findingId(kind, subject) {
   const key = `${kind}|${[].concat(subject).map(String).sort().join("|")}`;
   return `${kind}-${crypto.createHash("sha1").update(key).digest("hex").slice(0, 8)}`;
 }
 
-export function finding({ kind, title, subject, zone, evidence = [], reach, options = [], data, confidence }) {
+export function finding({ kind, title, subject, zone, evidence = [], reach, options = [], data, confidence, idKey }) {
   return {
-    id: findingId(kind, subject),
+    id: findingId(kind, idKey ?? subject),
     kind,
     title,
     subject: [].concat(subject),
@@ -416,4 +419,80 @@ export function sameLook(utility, tokenValues = new Map()) {
     if (value) return `${prefix}=${value}`;
   }
   return utility;
+}
+
+// ---- The elements a component draws, and its Frame ---------------------------
+
+// "max-w-md" -> ["max-w", "md"], "rounded=12px" -> ["rounded", "12px"], "flex" -> ["flex", ""].
+// A value is a size word, a number, a weight, an alignment or a raw value; anything else is part of the property.
+// Weights (`font-medium`) and alignments (`items-center`) are values too.
+const AXIS_VALUE = /^(\d[\w./%]*|px|full|screen|auto|none|xs|sm|md|lg|xl|\dxl|[a-z]+\/\d+|.*=.*|thin|extralight|light|normal|medium|semibold|bold|extrabold|black|start|end|center|between|around|evenly|stretch|baseline)$/;
+export function axisOf(utility) {
+  const equals = utility.indexOf("=");
+  if (equals > 0) return [utility.slice(0, equals), utility.slice(equals + 1)];
+  const dash = utility.lastIndexOf("-");
+  if (dash > 0 && AXIS_VALUE.test(utility.slice(dash + 1))) return [utility.slice(0, dash), utility.slice(dash + 1)];
+  return [utility, ""];
+}
+
+// The look of an element: its classes without state or breakpoint prefixes, tokens and raw values made alike.
+export function lookOf(classes, tokenValues = new Map()) {
+  return [...new Set(classes.map((token) => splitClass(token)).filter((part) => !part.variants.length && part.utility).map((part) => sameLook(part.utility, tokenValues)))].sort();
+}
+
+// Component id -> the elements it draws, in the order of the file. The scan names the
+// component each element sits in (`owner`); an element it could not place (a helper
+// declared beside the component, a run made by an older scan) goes to the component
+// declared last above it.
+export function elementsByComponent(graph, elements) {
+  const perFile = new Map();
+  for (const node of graph.nodes ?? []) {
+    if (node.kind !== "component") continue;
+    if (!perFile.has(node.file)) perFile.set(node.file, []);
+    perFile.get(node.file).push(node);
+  }
+  for (const list of perFile.values()) list.sort((a, b) => (a.line ?? 0) - (b.line ?? 0));
+  const out = new Map();
+  for (const element of elements ?? []) {
+    const siblings = perFile.get(element.file);
+    if (!siblings) continue;
+    const node = (element.owner && siblings.find((item) => item.name === element.owner || item.data?.exportName === element.owner))
+      || [...siblings].reverse().find((item) => (item.line ?? 0) <= element.line);
+    if (!node) continue;
+    if (!out.has(node.id)) out.set(node.id, []);
+    out.get(node.id).push(element);
+  }
+  for (const list of out.values()) list.sort((a, b) => a.line - b.line);
+  return out;
+}
+
+// A full-screen layer behind the thing itself (a backdrop): it covers the screen and
+// draws no box of its own. An element that covers the screen and also has a radius, a
+// shadow, a border or a maximum width is the box, not a layer behind it.
+const BOX = /^(rounded|shadow|border|max-w)([-=]|$)/;
+export function isLayer(look) {
+  return (look.includes("fixed") || look.includes("inset-0")) && !look.some((item) => BOX.test(item));
+}
+
+// The Frame of a component among the styled elements it draws: the outer one, or
+// the next when the outer one is only a layer. `looks` is [{ line, tag, look[] }] in file order.
+export function frameOf(looks) {
+  if (!looks.length) return null;
+  return isLayer(looks[0].look) && looks[1] ? looks[1] : looks[0];
+}
+
+// How alike two looks are, from 0 to 1: half from the classes they share exactly,
+// half from the properties they both set whatever the value, so that `rounded-md`
+// against `rounded-lg` counts as near and not as unrelated.
+export function lookSimilarity(a, b) {
+  const ratio = (setA, setB) => {
+    const union = new Set([...setA, ...setB]).size;
+    if (!union) return 0;
+    let shared = 0;
+    for (const item of setA) if (setB.has(item)) shared += 1;
+    return shared / union;
+  };
+  const exact = ratio(new Set(a), new Set(b));
+  const properties = ratio(new Set(a.map((item) => axisOf(item)[0])), new Set(b.map((item) => axisOf(item)[0])));
+  return (exact + properties) / 2;
 }

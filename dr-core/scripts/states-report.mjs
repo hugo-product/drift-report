@@ -218,6 +218,7 @@ for (const family of familyNames) {
     if (have.length < MEMBERS_NEEDED || !lack.length || have.length / group.length < SHARE_NEEDED) continue;
     findings.push(finding({
       kind: "state-inconsistent",
+      idKey: `family:${family}|state:${state}`, // the members that lack the state change as they are fixed; the question stays the same
       title: `${have.length} of ${group.length} ${plural(family)} handle "${state}"; ${listNames(lack)} ${lack.length === 1 ? "does" : "do"} not`,
       subject: [...lack.map((member) => member.component.id), `state:${state}`], // the state keeps two findings on the same members apart
       zone: countBy(lack, (member) => member.component.zone)[0][0],

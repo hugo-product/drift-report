@@ -20,6 +20,8 @@
   "thresholds": {
     "recurringValue": 5,
     "duplicateScore": 0.45,
+    "duplicateLook": 0.7,
+    "duplicateLookMinClasses": 5,
     "patternSimilarity": 0.8,
     "patternMinMembers": 3,
     "patternMinClasses": 5,

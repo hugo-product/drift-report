@@ -59,7 +59,7 @@ const onlyAnAgentWrites = (finding) => {
   if (/^render-/.test(finding.kind)) return true;
   if (finding.kind !== "duplicate-candidate") return false;
   const names = new Set((finding.subject ?? []).map((subject) => families.get(String(subject)) ?? `none:${subject}`));
-  return names.size > 1; // the script only pairs components inside one Family
+  return names.size > 1; // across Families the script keeps only Frames that look alike; an agent may have named one by role
 };
 
 const carried = [];
