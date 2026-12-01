@@ -301,7 +301,7 @@ writeFindings(run.dir, "patterns", findings, summary);
 
 writeJson(path.join(run.dir, "work", "patterns.json"), {
   run: run.id,
-  note: "Clusters of elements that look alike by their static classes. Brief for judging agents and for the visual check (dr-render).",
+  note: "Clusters of elements that look alike by their static classes. Brief for judging agents; the decision board draws each place from its classes.",
   thresholds: summary.thresholds,
   weights: { look: LOOK_WEIGHT, layout: LAYOUT_WEIGHT },
   clusters: patterns.map((pattern) => ({
@@ -347,7 +347,7 @@ const report = [
   `- Patterns that look like an existing component: ${summary.withNearestComponent} (the "Nearest component" column). Using it, or adding a variant to it, may be enough.`,
   `- Patterns with at least one place inside a component file that is already reused: ${alreadyComponent}. There the other places repeat the component by hand.`,
   `- Each pattern is one **Finding**. Options: make it a component, use or extend the nearest component when there is one, or keep.`,
-  `- The look-alike is by classes only; dr-render does the visual check.`,
+  `- The look-alike is by classes only; the decision board draws each place roughly, from those classes.`,
   "",
   `## Patterns by Reach (${patterns.length})`,
   "",
@@ -359,7 +359,7 @@ const report = [
   "## Limits",
   "",
   "- Static classes only. A class string built at run time (`bg-${tone}`) is not seen, and neither are styles that come from CSS files or inline styles.",
-  "- Look-alike is by classes, not by what is drawn: two elements with the same classes can still look different through their children, and two with different classes can look the same. The visual check comes from dr-render.",
+  "- Look-alike is by classes, not by what is drawn: two elements with the same classes can still look different through their children, and two with different classes can look the same. The decision board draws each place roughly, from its classes.",
   "- Only elements with 3 or more static classes are recorded by the scan, one element at a time: a pattern made of several nested elements shows up as its most distinctive element, not as a whole block.",
   "- Screens are counted per file through imports: every element in a reached file counts as reached.",
   "- The nearest component is the one whose file holds the most similar element or class set; it is a lead, not a match.",

@@ -158,7 +158,7 @@ for (const component of components) {
 }
 // A member that renders another member of its Family is built on it: it brings content
 // (or a preset) to that member's Frame. It is not compared as a Duplicate of anything;
-// what to do with it is the Family's consolidation (dr-consolidate).
+// what to do with it is the Family's consolidation (the consolidate audit).
 for (const component of components) component.builtOn = [];
 for (const edge of graph.edges ?? []) {
   if (edge.kind !== "renders") continue;
@@ -524,7 +524,7 @@ const builtOnRows = components.filter((component) => component.builtOn.length).s
 lines.push("## Built on another member", "");
 if (!builtOnRows.length) lines.push("None.", "");
 else {
-  lines.push("These components render another member of their own **Family**: they bring content, or a preset, to that member's **Frame**. They are not compared as **Duplicates**. Whether each stays a component is a question for the whole Family (`/dr-consolidate`).", "");
+  lines.push("These components render another member of their own **Family**: they bring content, or a preset, to that member's **Frame**. They are not compared as **Duplicates**. Whether each stays a component is settled with the whole Family, on its card of the decision board.", "");
   capped(["Component", "Family", "Built on", "Call sites", "File"], builtOnRows.map((component) => [
     component.name, component.family, component.builtOn.map((id) => byId.get(id)?.name ?? id).sort(cmp).join(", "), component.callSites, component.file,
   ]), "components", "work/families.json");

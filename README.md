@@ -1,75 +1,65 @@
 # dr-skills
 
-A personal suite of Claude Code skills that audits a project's interface: the app code and its Storybook. It maps every component, story, token and screen, finds what is duplicated, missing, outdated or inconsistent, asks the owner to settle each finding, and plans the rework of the design system in lots.
+A personal suite of Claude Code skills for a one-time clean-up of a project's interface: the app's components and its Storybook. It finds what is duplicated, missing, outdated or inconsistent, shows it to the owner on a page where components are drawn side by side, records what the owner settles, and reworks the code lot by lot until the components are unified and Storybook is in order.
 
-It is built to be carried from one project to the next. Nothing of a project lives here: each project keeps its own settings, runs and decisions in a local `.dr/` folder, outside Git.
+It is built to be carried from one project to the next. Nothing of a project lives here: each project keeps its own settings, runs, decisions and plan in a local `.dr/` folder, outside Git.
 
 ## Principles
 
-- **The owner settles.** When the app and Storybook disagree, the suite describes both sides and asks. It never declares a winner ([why](./dr-core/docs/adr/0001-no-default-source-of-truth.md)).
-- **Scripts count, agents judge.** Numbers come from scripts, so two runs can be compared. Sub-agents are used only where files must be read to judge.
-- **One page first.** A pass ends on a brief that ranks what was found, by component and by **Reach**; the per-skill reports are the detail behind it.
-- **Audit and rework are separate.** Fourteen skills only read. One, `dr-rework`, changes code, one lot at a time, on request.
-- **Every report states its limits.**
+- **The owner settles, by eye.** A question about how two things look is answered on the decision board, looking at them, not from a sentence in a conversation.
+- **No source wins in silence.** When the app and Storybook disagree, the suite shows both sides. The owner settles each case, or sets a rule once for a kind of finding ([why](./dr-core/docs/adr/0002-policies-and-the-board.md)).
+- **One question per thing.** A family of components is one card: its duplicates, its unused member and the story gaps of its members are settled with it.
+- **Scripts count; the conversation stays small.** Numbers come from scripts that print one line. Findings, answers and source files are read by scripts and sub-agents, not pasted into the conversation.
+- **Audit and rework are separate.** Three commands only read. One, `/dr-rework`, changes code, one lot at a time, between a picture before and a picture after.
+- **Every step says what it could not see.**
 
-## The skills
+## The four commands
 
-| Skill | What it does | Changes code |
+| Command | What it does | Changes code |
 |---|---|---|
-| [`dr`](./dr/) | Orchestrator: status, full pass, one part in focus, changed-only pass, resume | No |
-| [`dr-init`](./dr-init/) | Detects the stack and writes the project settings | No |
-| [`dr-scan`](./dr-scan/) | Reads the project and writes the graph and raw facts | No |
-| [`dr-tokens`](./dr-tokens/) | Tokens, hard-coded values, scale proposals | No |
-| [`dr-components`](./dr-components/) | Families, duplicates by role, unused components | No |
-| [`dr-stories`](./dr-stories/) | Storybook compared with the app | No |
-| [`dr-states`](./dr-states/) | UI states compared within a family | No |
-| [`dr-patterns`](./dr-patterns/) | Look-alike pieces of interface that are not components | No |
-| [`dr-consolidate`](./dr-consolidate/) | What a large family really needs: frames, variants, pieces, and what is only content | No |
-| [`dr-map`](./dr-map/) | Interactive HTML map and Mermaid map | No |
-| [`dr-decide`](./dr-decide/) | Arbitration and the decision ledger | No |
-| [`dr-plan`](./dr-plan/) | The rework plan, in lots | No |
-| [`dr-render`](./dr-render/) | Real rendering measured in a browser | No |
-| [`dr-blueprint`](./dr-blueprint/) | Overall structure compared with known design systems | No |
-| [`dr-rework`](./dr-rework/) | Applies one lot | **Yes** |
+| [`/dr`](./dr/) | Where the project stands and the one next step; sets the project up the first time | No |
+| [`/dr-audit`](./dr-audit/) | Scans, runs the six audits, draws every component on its own | No |
+| [`/dr-decide`](./dr-decide/) | Opens the decision board, records the answers and the rules, cuts the plan into lots | No |
+| [`/dr-rework`](./dr-rework/) | Applies one lot from its packet, then shows before beside after | **Yes** |
 
-[`dr-core`](./dr-core/) is not a skill: it holds the scripts, the formats, the conventions, the glossary and the reference file the skills share.
+[`dr-core`](./dr-core/) is not a skill: it holds the scripts, the formats, the conventions and the glossary.
 
 ## The usual order
 
 ```
-/dr-init                      once per project
-/dr full                      scan and count (no question), choose how much is judged, get the brief and the map
-/dr-consolidate Modal         "11 modals: 1 frame, a size variant, 2 pieces; 8 are only content"
-/dr-decide Button             settle findings, a component or family at a time; "ask design" is an answer
-/dr-plan                      cut the settled decisions into lots
-/dr-rework lot-01             apply a lot, when you choose to
-/dr changed                   later: what moved since the last run
-/dr                           any time: where things stand and the one next step
+/dr                  once: detects the stack, asks what only you know, writes the settings
+/dr-audit            scan, count and draw: a few seconds, no question
+/dr-decide           the board: set the rules, look at the cards, save; as many rounds as you like
+/dr-decide plan      a target for each family to rebuild, then the lots, in order
+/dr-rework next      one lot: done from its packet, then a review page, before beside after
+/dr                  any time: where things stand
 ```
 
-Day to day, most of the use is smaller than a full pass:
+`/dr-decide Button` opens the board for one family, component, zone or folder.
 
-```
-/dr focus Button              everything the audits see about one family, component, zone or folder
-/dr focus marketing
-/dr resume                    finish a pass that was interrupted
-```
+## What the audits look for
 
-`/dr-render` and `/dr-blueprint` are run on demand. Each skill can also be run alone.
+| Audit | Finds |
+|---|---|
+| components | Families; components that draw the same frame twice, also under unlike names; unused components |
+| consolidate | For a large family: how few frames would hold it, their variants and pieces, what is only content |
+| patterns | Pieces of interface that recur with the same look and are not a component |
+| tokens | Hard-coded colours, unused tokens, and a scale suggestion for text sizes, spacing, radii and shadows |
+| stories | Components with no story, stories that show what no screen uses, values no story shows, titles outside the chosen tree |
+| states | Components that lack a state their siblings have; keyboard focus first |
 
 ## What a project gets
 
 ```
 .dr/
-├── settings.json        zones, read-only folders, working rules, reference system
-├── decisions.json       every decision, kept across runs: settled, applied, or waiting on someone
-├── plan/                the lots
+├── settings.json        zones, read-only folders, working rules, the story tree, your rules
+├── decisions.json       every decision, kept across runs
+├── plan/                the lots, a packet each, the targets, a review page per lot done
 └── runs/<date>/
     ├── graph.json       components, screens, stories, tokens and their links
-    ├── facts/           raw facts from the scan
-    ├── findings/        what each skill found
-    ├── reports/         brief.md, the page to read first, then one report per skill
-    └── map.html         the interactive map
+    ├── findings/        what each audit found
+    ├── render/          every component drawn on its own
+    └── board/board.html the decision board
 ```
 
 Formats are described in [dr-core/FORMATS.md](./dr-core/FORMATS.md).
@@ -78,20 +68,17 @@ Formats are described in [dr-core/FORMATS.md](./dr-core/FORMATS.md).
 
 ```bash
 git clone <this repository> ~/Documents/dr-skills
-```
-
-```bash
 ~/Documents/dr-skills/install.sh
 ```
 
-The script links every folder into `~/.claude/skills`. Use `./install.sh --copy` if your Claude Code does not load linked skills (run it again after each update), and `./install.sh --remove` to uninstall.
+The script links every folder into `~/.claude/skills` and removes what an earlier version installed and this one no longer has. Use `./install.sh --copy` if your Claude Code does not load linked skills (run it again after each update), and `./install.sh --remove` to uninstall.
 
-Requirements: Node 20 or later, and a project that has `typescript` installed (the scan uses the project's own copy). No other dependency is added anywhere.
+Requirements: Node 20 or later, and a project with its packages installed. The scan uses the project's own `typescript`; the drawings use its own `react`, `react-dom` and Tailwind. The suite adds no dependency anywhere.
 
 ## Supported projects
 
-First supported stack: React (JSX or TSX), Tailwind classes, CSS custom properties as tokens, Storybook with CSF stories, and the Next.js app router or a list of globs for screens. Other stacks are added when a project needs them.
+React (JSX or TSX), Tailwind classes (version 4; version 3 through the project's command line, untested), CSS custom properties as tokens, Storybook with CSF stories, and the Next.js app router or a list of globs for screens.
 
 ## Status
 
-Written on 2026-11-27. The scripts were checked on a small made-up project only; they have not yet been run on a real one. Expect adjustments after the first real pass.
+Reworked on 2026-12-01 after a review of the first version. Every script was run end to end on made-up projects (16 to 320 components), and the board and the review page were opened in a browser. None of it has been run on a real project yet. Expect adjustments after the first real pass: the thresholds for duplicates, and how many components can be drawn on their own, are the two things a real project will tell.

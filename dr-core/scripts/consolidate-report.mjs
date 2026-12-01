@@ -29,7 +29,7 @@ const run = resolveRun(argv, root);
 const graph = readJson(path.join(run.dir, "graph.json"));
 const familiesFile = path.join(run.dir, "work", "families.json");
 const families = readJson(familiesFile, null)?.families;
-if (!families) fail("the Families are not known for this run. Run /dr-components first (it writes work/families.json).");
+if (!families) fail("the Families are not known for this run. Run the components audit first (components-report.mjs writes work/families.json); audit.mjs runs them in order.");
 const only = argValue("--family", argv);
 const elements = readJson(path.join(run.dir, "facts", "elements.json"), { elements: [] }).elements ?? [];
 const tokenValues = loadTokenValues(run.dir);
@@ -280,7 +280,7 @@ lines.push(
   "- Only elements with three static classes or more are compared.",
   "- Two members of a look-alike group draw the same Frame; whether they behave alike (focus trap, closing, scroll) is for the judging agent to read.",
   "- \"Content only\" says a member draws no styled element of its own. It can still hold logic (a form, a request) that must live somewhere after a rebuild.",
-  `- Families under ${MIN_MEMBERS} components are left to \`/dr-components\` (Project settings, \`thresholds.consolidateMinMembers\`).`,
+  `- Families under ${MIN_MEMBERS} components are left to the Duplicate candidates of the components audit (Project settings, \`thresholds.consolidateMinMembers\`).`,
   "",
 );
 const reportFile = path.join(run.dir, "reports", "consolidate.md");

@@ -1,6 +1,6 @@
 # DR suite
 
-A personal set of skills that audits a project's interface (app code and Storybook), maps it, asks its owner to settle what it finds, and plans the rework. It is meant to be carried from one project to the next.
+A personal set of skills for a one-time clean-up of a project's interface (app code and Storybook): it audits it, shows its owner what it finds so they can settle it by eye, plans the rework and does it. It is meant to be carried from one project to the next.
 
 ## Language
 
@@ -50,13 +50,9 @@ _Avoid_: Token proposal, normalisation
 A piece of interface that recurs with nearly the same look in several places, without being a component and whatever it is called.
 _Avoid_: Repeated block, snippet, look-alike
 
-**Reference system**:
-A well-known public design system the project is compared with, such as Material or Carbon. Each project names the one closest to it.
-_Avoid_: Benchmark, standard, model
-
-**Blueprint**:
-A proposed overall structure for the project's design system (story tree, token levels, naming, component conventions, folders), drawn from the **Reference systems**.
-_Avoid_: Target architecture, restructuring plan, roadmap
+**Story tree**:
+Where each story sits in Storybook, given as one template for the whole project.
+_Avoid_: Sidebar, hierarchy, taxonomy
 
 ### What the owner settles
 
@@ -69,27 +65,31 @@ How much work settling a **Finding** in code would take, on four levels.
 _Avoid_: Cost, size, complexity
 
 **Finding**:
-One thing a **Run** noticed, with its evidence and its **Zone**.
+One thing a **Run** noticed, with its evidence and its **Zone**. It is open, folded (held by a larger question, such as its **Family**'s consolidation), deferred, settled or applied.
 _Avoid_: Issue, problem, result
+
+**Policy**:
+The owner's **Decision** for a whole kind of **Finding**, such as "every component the app uses gets a story". It settles every Finding of the kind that is sure enough; the others are asked one by one.
+_Avoid_: Default, auto-fix, preset
+
+**Decision board**:
+The page where the owner settles what a **Run** found by looking at it: the rules a **Policy** can carry, then one card per **Finding** that needs their eye.
+_Avoid_: Report, dashboard, review page
 
 **Divergence**:
 A **Finding** where two sources disagree, such as the app and Storybook. No source wins by default; the owner settles it with a **Decision**.
 _Avoid_: Drift, mismatch, gap
 
 **Decision**:
-The owner's answer to a **Finding** that offers a choice. It is open, deferred (waiting on someone else's answer), settled or applied.
+The owner's answer to a **Finding** that offers a choice, given one by one or through a **Policy**. It is open, deferred (waiting on someone or something), settled or applied.
 _Avoid_: Arbitration, verdict, resolution
 
 **Decision ledger**:
 The lasting record of every **Decision** in a project, so that a later **Run** does not ask again.
 _Avoid_: Decision log, register, history
 
-**Brief**:
-The one page that ranks what every audit of a **Run** found, for the owner to read first. It can be limited to one **Zone**, **Family**, component or folder.
-_Avoid_: Summary, dashboard, digest
-
 **Lot**:
-A set of settled **Decisions** that can be reworked, checked and understood on its own.
+A set of settled **Decisions** that can be reworked, checked and understood on its own: one scale, one **Family** from its **Frames** down to its stories. Its packet holds everything its rework needs.
 _Avoid_: Batch, task, step
 
 **Project settings**:
