@@ -19,7 +19,7 @@ if (!fs.existsSync(settingsFile)) {
   print({
     stage: "no-settings",
     settings: false,
-    next: { command: "/dr-init", why: "This project has no .dr/settings.json yet. Setting it up takes a few questions and changes no tracked file." },
+    next: { command: "/dr", why: "This project has no .dr/settings.json yet. Setting it up takes a few questions and changes no tracked file." },
     then: [],
   });
   process.exit(0);
@@ -32,8 +32,8 @@ if (!runs.length) {
     settings: true,
     project: settings.project?.name ?? null,
     zones: (settings.zones ?? []).map((zone) => zone.name),
-    next: { command: "/dr full", why: "No run yet. The scan and the five counts take seconds and ask nothing; you choose how much gets judged once the counts are known." },
-    then: [{ command: "/dr focus <family or zone>", why: "To look at one part only, such as the buttons." }],
+    next: { command: "/dr-audit", why: "No run yet. The scan and the six audits take seconds and ask nothing." },
+    then: [],
   });
   process.exit(0);
 }
@@ -60,17 +60,15 @@ for (const name of fs.existsSync(findingsDir) ? fs.readdirSync(findingsDir).filt
   const findings = readJson(path.join(findingsDir, name), {}).findings ?? [];
   const choices = findings.filter(offersChoice);
   steps.push({
-    skill: `dr-${name.replace(/\.json$/, "")}`,
+    audit: name.replace(/\.json$/, ""),
     findings: findings.length,
     choices: choices.length,
     judged: choices.filter(isJudged).length,
   });
   all.push(...findings);
 }
-const ran = new Set(steps.map((step) => step.skill.slice(3)));
+const ran = new Set(steps.map((step) => step.audit));
 const missing = AUDITS.filter((name) => !ran.has(name));
-const hasMap = fs.existsSync(path.join(runDir, "map.html"));
-const hasBrief = fs.existsSync(path.join(runDir, "reports", "brief.md"));
 
 // ---- Decisions and lots ---------------------------------------------------------
 
@@ -108,16 +106,22 @@ const decisions = {
 const options = [];
 const offer = (stage, command, why) => options.push({ stage, command, why });
 const s = (n) => (n === 1 ? "" : "s");
+const started = lots.some((lot) => lot.status !== "planned");
+const toSettle = forBoard.length + forPolicy.length;
 if (inProgress.length) offer("lot-in-progress", `/dr-rework ${inProgress[0].id}`, `Lot ${inProgress[0].id} ("${inProgress[0].title}") was started and is not closed.`);
-if (missing.length) offer("audit-incomplete", "/dr resume", `Run ${runId} stopped early: ${missing.map((name) => `dr-${name}`).join(", ")} ${missing.length === 1 ? "has" : "have"} not run.`);
-if (changedInterface.length) offer("stale", "/dr changed", `${changedInterface.length} interface file${s(changedInterface.length)} changed since run ${runId}; what follows would rest on old counts.`);
-else if (!since.known) offer("stale", "/dr changed", `It cannot be told whether the code changed since run ${runId}. ${since.note}`);
-if (ready.length) offer("lot-ready", `/dr-rework ${ready[0].id}`, `Lot ${ready[0].id} ("${ready[0].title}") is planned and nothing blocks it.${ready.length > 1 ? ` ${ready.length - 1} more ${ready.length === 2 ? "is" : "are"} ready after it.` : ""}`);
-if (toPlan.length) offer("to-plan", "/dr-plan", `${toPlan.length} settled Decision${s(toPlan.length)} ask${toPlan.length === 1 ? "s" : ""} for a change and ${toPlan.length === 1 ? "is" : "are"} in no Lot yet.`);
-if (open.length && !decisions.openJudged && !missing.length) offer("to-judge", "/dr resume", `${open.length} Finding${s(open.length)} wait for an answer and none has been read by a judging agent, so none carries a recommendation.`);
-if (open.length) offer("to-decide", "/dr-decide", `${open.length} Finding${s(open.length)} wait for your answer${decisions.openJudged ? `, ${decisions.openJudged} with a recommendation` : ""}. A round is 5 to 9 of them; you can stop after any round.`);
-if (decisions.deferred) offer("waiting", "/dr-decide deferred", `${decisions.deferred} Decision${s(decisions.deferred)} wait${decisions.deferred === 1 ? "s" : ""} on someone else. Ask them, then settle.`);
-if (!options.length) offer("up-to-date", "/dr changed", "Nothing is open, planned or stale. Run this again after the next piece of interface work.");
+if (missing.length) offer("audit-incomplete", "/dr-audit", `Run ${runId} is not complete: ${missing.join(", ")} ${missing.length === 1 ? "has" : "have"} not run.`);
+// While Lots are being reworked the code changes by design: the plan is frozen and does not go stale.
+if (!started) {
+  if (changedInterface.length) offer("stale", "/dr-audit", `${changedInterface.length} interface file${s(changedInterface.length)} changed since run ${runId}; what follows would rest on old counts.`);
+  else if (!since.known) offer("stale", "/dr-audit", `It cannot be told whether the code changed since run ${runId}. ${since.note}`);
+}
+if (ready.length && !toSettle) offer("lot-ready", "/dr-rework next", `Lot ${ready[0].id} ("${ready[0].title}") is next and nothing blocks it.${lots.filter((lot) => lot.status === "planned").length > 1 ? ` ${lots.filter((lot) => lot.status === "planned").length - 1} more planned after it.` : ""}`);
+if (toSettle) offer("to-decide", "/dr-decide", `${forBoard.length} Finding${s(forBoard.length)} wait for your eye on the decision board${forPolicy.length ? `, and ${[...new Set(forPolicy.map((finding) => finding.kind))].length} rule${s([...new Set(forPolicy.map((finding) => finding.kind))].length)} would settle ${forPolicy.length} more at once` : ""}. You can stop at any point: what is answered is kept.`);
+if (coveredByPolicy.length) offer("policies-to-apply", "/dr-decide", `${coveredByPolicy.length} Finding${s(coveredByPolicy.length)} fall under a rule you set and are not recorded yet.`);
+if (toPlan.length) offer("to-plan", "/dr-decide plan", `${toPlan.length} settled Decision${s(toPlan.length)} ask${toPlan.length === 1 ? "s" : ""} for a change and ${toPlan.length === 1 ? "is" : "are"} in no Lot yet.`);
+if (ready.length && toSettle) offer("lot-ready", "/dr-rework next", `Lot ${ready[0].id} ("${ready[0].title}") is planned and nothing blocks it.`);
+if (decisions.deferred) offer("waiting", "/dr-decide deferred", `${decisions.deferred} Decision${s(decisions.deferred)} wait${decisions.deferred === 1 ? "s" : ""} on someone or something. Settle them when the answer is in.`);
+if (!options.length) offer("done", "/dr-audit", lots.length ? "Every Lot is done and nothing waits for an answer. A last audit shows what the project looks like now." : "Nothing is open, planned or stale.");
 
 print({
   stage: options[0].stage,
@@ -128,9 +132,9 @@ print({
   runs: runs.length,
   sinceRun: { known: since.known, interfaceFilesChanged: changedInterface.length, sample: changedInterface.slice(0, 8), ...(since.known ? {} : { note: since.note }) },
   steps,
-  notRun: missing.map((name) => `dr-${name}`),
-  map: hasMap ? path.relative(root, path.join(runDir, "map.html")) : null,
-  brief: hasBrief ? path.relative(root, path.join(runDir, "reports", "brief.md")) : null,
+  notRun: missing,
+  board: fs.existsSync(path.join(runDir, "board", "board.html")) ? path.relative(root, path.join(runDir, "board", "board.html")) : null,
+  rendered: fs.existsSync(path.join(runDir, "render", "renders.json")),
   decisions,
   lots: {
     planned: lots.filter((lot) => lot.status === "planned").length,
