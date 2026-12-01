@@ -10,7 +10,7 @@ import fs from "node:fs";
 import path from "node:path";
 import {
   DR_DIR, projectRoot, loadSettings, resolveRun, readJson, writeText, mdTable, countBy, argValue,
-  familyIndex, inFocus, componentsOfFinding, offersChoice, isJudged,
+  familyIndex, inFocus, componentsOfFinding, offersChoice, isJudged, statusOfFinding, classOf, policyOf, out,
 } from "./lib.mjs";
 
 const root = projectRoot();
@@ -46,7 +46,7 @@ for (const name of fs.existsSync(findingsDir) ? fs.readdirSync(findingsDir).filt
   bySkill.set(skill, list);
 }
 const all = [...bySkill.values()].flat();
-const statusOf = (finding) => (offersChoice(finding) ? ledger[finding.id]?.status ?? "open" : "info");
+const statusOf = (finding) => statusOfFinding(finding, ledger);
 const isOpen = (finding) => statusOf(finding) === "open";
 const open = all.filter(isOpen);
 const screensOf = (finding) => finding.reach?.screens ?? 0;

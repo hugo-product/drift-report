@@ -7,11 +7,11 @@ import fs from "node:fs";
 import path from "node:path";
 import {
   DR_DIR, projectRoot, listRuns, runsDir, readJson, git, dirtyState, changedBetween,
-  matchesAny, offersChoice, isJudged,
+  matchesAny, offersChoice, isJudged, statusOfFinding, classOf, policyOf, out,
 } from "./lib.mjs";
 
 const root = projectRoot();
-const print = (data) => process.stdout.write(`${JSON.stringify(data, null, 1)}\n`);
+const print = (data) => out(data, 8);
 const AUDITS = ["tokens", "components", "stories", "states", "patterns", "consolidate"];
 
 const settingsFile = path.join(root, DR_DIR, "settings.json");
@@ -76,9 +76,15 @@ const hasBrief = fs.existsSync(path.join(runDir, "reports", "brief.md"));
 
 const ledger = readJson(path.join(root, DR_DIR, "decisions.json"), { decisions: {} }).decisions ?? {};
 const entries = Object.values(ledger);
-const statusOf = (id) => ledger[id]?.status ?? "open";
-const choices = all.filter(offersChoice);
-const open = choices.filter((finding) => !["settled", "applied", "deferred"].includes(statusOf(finding.id)));
+const open = all.filter((finding) => statusOfFinding(finding, ledger) === "open");
+const folded = all.filter((finding) => statusOfFinding(finding, ledger) === "folded").length;
+// What a Policy could settle and none does yet, against what only the owner's eye can settle.
+const forPolicy = open.filter((finding) => classOf(finding) === "policy" && !policyOf(finding.kind, settings));
+const coveredByPolicy = open.filter((finding) => {
+  const policy = policyOf(finding.kind, settings);
+  return policy && !ledger[finding.id] && (finding.options ?? []).some((option) => option.key === policy.choice) && (finding.confidence ?? 1) >= policy.minConfidence;
+});
+const forBoard = open.filter((finding) => !forPolicy.includes(finding) && !coveredByPolicy.includes(finding));
 const lots = readJson(path.join(root, DR_DIR, "plan", "lots.json"), { lots: [] }).lots ?? [];
 const inLot = new Set(lots.flatMap((lot) => lot.decisions ?? []));
 const toPlan = entries.filter((entry) => entry.status === "settled" && entry.choice !== "keep" && !inLot.has(entry.findingId));
@@ -89,6 +95,10 @@ const ready = lots
   .sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
 const decisions = {
   open: open.length,
+  forTheBoard: forBoard.length,
+  kindsWithoutPolicy: [...new Set(forPolicy.map((finding) => finding.kind))].length,
+  policyFindingsWaiting: forPolicy.length + coveredByPolicy.length,
+  folded,
   openJudged: open.filter(isJudged).length,
   deferred: entries.filter((entry) => entry.status === "deferred").length,
   settled: entries.filter((entry) => entry.status === "settled").length,

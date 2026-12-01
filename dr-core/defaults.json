@@ -1,21 +1,110 @@
 {
   "familyWords": [
-    "Button", "Modal", "Dialog", "Sheet", "Drawer", "Popover", "Tooltip", "Menu", "Dropdown", "Select",
-    "Card", "Badge", "Pill", "Chip", "Tag", "Tabs", "Tab", "Banner", "Alert", "Toast",
-    "Avatar", "Skeleton", "Spinner", "Loader", "Input", "Field", "Checkbox", "Radio", "Switch", "Toggle",
-    "Slider", "Progress", "Accordion", "Table", "List", "Nav", "Header", "Footer", "Sidebar", "Icon", "Form"
+    "Button",
+    "Modal",
+    "Dialog",
+    "Sheet",
+    "Drawer",
+    "Popover",
+    "Tooltip",
+    "Menu",
+    "Dropdown",
+    "Select",
+    "Card",
+    "Badge",
+    "Pill",
+    "Chip",
+    "Tag",
+    "Tabs",
+    "Tab",
+    "Banner",
+    "Alert",
+    "Toast",
+    "Avatar",
+    "Skeleton",
+    "Spinner",
+    "Loader",
+    "Input",
+    "Field",
+    "Checkbox",
+    "Radio",
+    "Switch",
+    "Toggle",
+    "Slider",
+    "Progress",
+    "Accordion",
+    "Table",
+    "List",
+    "Nav",
+    "Header",
+    "Footer",
+    "Sidebar",
+    "Icon",
+    "Form"
   ],
   "expectedStates": {
-    "interactive": ["rest", "hover", "focus", "pressed", "disabled", "loading"],
-    "input": ["rest", "focus", "filled", "disabled", "error"],
-    "data": ["empty", "loading", "error", "long-text"],
-    "overlay": ["open", "closed", "loading", "error"]
+    "interactive": [
+      "rest",
+      "hover",
+      "focus",
+      "pressed",
+      "disabled",
+      "loading"
+    ],
+    "input": [
+      "rest",
+      "focus",
+      "filled",
+      "disabled",
+      "error"
+    ],
+    "data": [
+      "empty",
+      "loading",
+      "error",
+      "long-text"
+    ],
+    "overlay": [
+      "open",
+      "closed",
+      "loading",
+      "error"
+    ]
   },
   "stateKinds": {
-    "interactive": ["Button", "Tab", "Tabs", "Pill", "Chip", "Toggle", "Switch", "Checkbox", "Radio", "Menu", "Dropdown", "Select", "Slider"],
-    "input": ["Input", "Field", "Form"],
-    "data": ["Card", "List", "Table", "Avatar"],
-    "overlay": ["Modal", "Dialog", "Sheet", "Drawer", "Popover"]
+    "interactive": [
+      "Button",
+      "Tab",
+      "Tabs",
+      "Pill",
+      "Chip",
+      "Toggle",
+      "Switch",
+      "Checkbox",
+      "Radio",
+      "Menu",
+      "Dropdown",
+      "Select",
+      "Slider"
+    ],
+    "input": [
+      "Input",
+      "Field",
+      "Form"
+    ],
+    "data": [
+      "Card",
+      "List",
+      "Table",
+      "Avatar"
+    ],
+    "overlay": [
+      "Modal",
+      "Dialog",
+      "Sheet",
+      "Drawer",
+      "Popover"
+    ]
   },
   "thresholds": {
     "recurringValue": 5,
@@ -33,5 +122,52 @@
     "breakpointOneOff": 5,
     "scaleCoverage": 0.8,
     "scaleMinShare": 0.05
+  },
+  "policySuggestions": {
+    "story-missing": {
+      "choice": "write-story"
+    },
+    "story-value-missing": {
+      "choice": "add-story"
+    },
+    "story-outdated-arg": {
+      "choice": "update-story",
+      "minConfidence": 0.9
+    },
+    "story-orphan": {
+      "choice": "remove-story",
+      "minConfidence": 0.8
+    },
+    "story-title": {
+      "choice": "retitle"
+    },
+    "prop-value-unshown": {
+      "choice": "add-story",
+      "minConfidence": 0.7
+    },
+    "state-missing": {
+      "choice": "keep"
+    },
+    "state-inconsistent": {
+      "choice": "keep"
+    },
+    "token-unused": {
+      "choice": "remove",
+      "minConfidence": 0.9
+    },
+    "raw-color": {
+      "choice": "use-token",
+      "minConfidence": 0.9
+    },
+    "inline-style": {
+      "choice": "keep"
+    },
+    "breakpoint-oneoff": {
+      "choice": "use-named"
+    },
+    "component-unused": {
+      "choice": "remove",
+      "minConfidence": 0.85
+    }
   }
 }

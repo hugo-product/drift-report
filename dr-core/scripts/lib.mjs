@@ -168,10 +168,31 @@ export function findingId(kind, subject) {
   return `${kind}-${crypto.createHash("sha1").update(key).digest("hex").slice(0, 8)}`;
 }
 
+// What a Finding asks of the owner:
+//   divergence  two things disagree, or look alike, and only the owner's eye can say
+//               which is meant: it goes on the decision board, one card each;
+//   policy      the same question asked once per component (no story, a state its
+//               siblings have, a token nothing uses): the owner settles the kind once
+//               with a Policy, and only the exceptions are asked one by one;
+//   info        nothing to choose.
+const POLICY_KINDS = new Set([
+  "story-missing", "story-orphan", "story-outdated-arg", "story-value-missing", "prop-value-unshown", "story-title",
+  "state-missing", "state-inconsistent", "token-unused", "token-undeclared", "breakpoint-oneoff", "inline-style", "component-unused",
+]);
+export function classOfFinding({ kind, options = [], data = {} }) {
+  if (options.length < 2) return "info";
+  // A colour a token already holds exactly changes nothing on screen: a rule can settle it.
+  if (kind === "raw-color") return (data.matchingTokens ?? []).length ? "policy" : "divergence";
+  // No visible keyboard focus on something a person operates is an accessibility gap: always shown one by one.
+  if (kind === "state-missing" && (data.missing ?? []).includes("focus") && ["interactive", "input"].includes(data.stateKind)) return "divergence";
+  return POLICY_KINDS.has(kind) ? "policy" : "divergence";
+}
+
 export function finding({ kind, title, subject, zone, evidence = [], reach, options = [], data, confidence, idKey }) {
   return {
     id: findingId(kind, idKey ?? subject),
     kind,
+    class: classOfFinding({ kind, options, data: data ?? {} }),
     title,
     subject: [].concat(subject),
     zone: zone ?? "unzoned",
@@ -391,6 +412,59 @@ export function inFocus(finding, focus, { nodesById, families }) {
 
 export const offersChoice = (finding) => (finding.options ?? []).length >= 2;
 export const isJudged = (finding) => finding.source === "agent" || Boolean(finding.recommendation);
+export const classOf = (finding) => finding.class ?? classOfFinding(finding);
+
+// ---- Where a Finding stands ----------------------------------------------------
+
+export function loadLedger(root = projectRoot()) {
+  return readJson(path.join(root, DR_DIR, "decisions.json"), { decisions: {} }).decisions ?? {};
+}
+
+// info      nothing to choose
+// settled, applied, deferred   as the Decision ledger says
+// folded    the question is part of a larger one that is still to be answered, or was
+//           answered with a change (`supersededBy`): a Family's consolidation holds the
+//           Duplicates, the unused members and the story and state gaps of its members.
+//           It comes back as open when the larger one is settled as "keep".
+// open      waits for an answer
+export function statusOfFinding(finding, ledger = {}) {
+  if (!offersChoice(finding)) return "info";
+  const entry = ledger[finding.id];
+  if (entry && entry.status !== "open") return entry.status;
+  if (finding.supersededBy) {
+    const larger = ledger[finding.supersededBy];
+    const leftAsItIs = larger && (larger.status === "settled" || larger.status === "applied") && larger.choice === "keep";
+    if (!leftAsItIs) return "folded";
+  }
+  return "open";
+}
+
+// The Policy of a kind, from the Project settings: { choice, minConfidence } or null.
+// Written as "kind": "optionKey" or "kind": { "choice": "optionKey", "minConfidence": 0.8 }.
+export function policyOf(kind, settings = {}) {
+  const raw = (settings.policies ?? {})[kind];
+  if (!raw) return null;
+  if (typeof raw === "string") return { choice: raw, minConfidence: 0 };
+  if (typeof raw === "object" && typeof raw.choice === "string") return { choice: raw.choice, minConfidence: Number(raw.minConfidence) || 0 };
+  return null;
+}
+
+// ---- What a script prints -------------------------------------------------------
+
+// One compact line of JSON: what the model needs to act. A list longer than `cap`
+// is cut and says how many were left out; the whole of it is in the files the
+// script wrote. Nothing a person must read is printed here.
+export function out(data, cap = 10) {
+  const trim = (value) => {
+    if (Array.isArray(value)) {
+      const kept = value.slice(0, cap).map(trim);
+      return value.length > cap ? [...kept, `…and ${value.length - cap} more`] : kept;
+    }
+    if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, trim(item)]));
+    return value;
+  };
+  process.stdout.write(`${JSON.stringify(trim(data))}\n`);
+}
 
 // ---- Classes that draw the same thing ------------------------------------------
 
