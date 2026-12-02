@@ -40,6 +40,15 @@ function hookRequire(root, settings, ts) {
     const original = Module._extensions[ext] ?? Module._extensions[".js"];
     Module._extensions[ext] = (module, filename) => (inProject(filename) ? compile(module, filename) : original(module, filename));
   }
+  // Node tries extensions in the order of Module._extensions, where .json comes before the
+  // ones added above: `./fallback-map` would load fallback-map.json beside fallback-map.ts.
+  // Move .json and .node to the end, so the project's own source is found first.
+  for (const ext of [".json", ".node"]) {
+    const handler = Module._extensions[ext];
+    if (!handler) continue;
+    delete Module._extensions[ext];
+    Module._extensions[ext] = handler;
+  }
 
   // Aliases ("@/components/ui/button") and bare imports under a baseUrl.
   const { baseUrl, aliasRules } = importRules(root, settings, ts);
@@ -215,6 +224,14 @@ export function renderComponents({ root, runDir, settings, only = null, variants
   const renders = [];
   const quiet = { error: console.error, warn: console.warn, log: console.log };
   console.error = console.warn = console.log = () => {};
+  // Drawing never reaches the network. A file or a component that fetches as it loads or
+  // renders (an async server component) would call the project's real backend: every
+  // request waits forever instead, so neither a response nor an error comes back.
+  const network = { fetch: globalThis.fetch, WebSocket: globalThis.WebSocket, EventSource: globalThis.EventSource };
+  globalThis.fetch = () => new Promise(() => {});
+  for (const name of ["WebSocket", "EventSource"]) {
+    if (network[name]) globalThis[name] = class { constructor() { throw new Error(`${name} is blocked while drawing`); } };
+  }
   try {
     for (const node of components) {
       const base = { id: node.id, name: node.name };
@@ -255,6 +272,7 @@ export function renderComponents({ root, runDir, settings, only = null, variants
     }
   } finally {
     Object.assign(console, quiet);
+    for (const [name, value] of Object.entries(network)) if (value !== undefined) globalThis[name] = value;
   }
   const usualRenders = renders.filter((render) => render.label === "usual");
   return {
