@@ -350,6 +350,35 @@ export async function buildCss({ root, settings, runDir, classes }) {
   return { css: "", why: "No Tailwind was found in the project's node_modules, so the renders have no styles." };
 }
 
+// Runs `fn` (drawing, then building the CSS) with the project's own output silenced: its
+// logger or a stray print would otherwise land in the script's stdout, before the one
+// line of JSON the skill reads. A logger such as pino writes to the file descriptor
+// itself, so fs.write and fs.writeSync on 1 and 2 are held too, not only process.stdout.
+export async function quietly(fn) {
+  const held = { stdout: process.stdout.write, stderr: process.stderr.write, writeSync: fs.writeSync, write: fs.write };
+  const standard = (fd) => fd === 1 || fd === 2;
+  const size = (buffer) => (typeof buffer === "string" ? Buffer.byteLength(buffer) : buffer?.length ?? 0);
+  process.stdout.write = process.stderr.write = (chunk, encoding, callback) => {
+    const done = typeof encoding === "function" ? encoding : callback;
+    if (typeof done === "function") done();
+    return true;
+  };
+  fs.writeSync = (fd, buffer, ...rest) => (standard(fd) ? size(buffer) : held.writeSync.call(fs, fd, buffer, ...rest));
+  fs.write = (fd, buffer, ...rest) => {
+    if (!standard(fd)) return held.write.call(fs, fd, buffer, ...rest);
+    const done = rest.findLast((arg) => typeof arg === "function");
+    if (done) process.nextTick(done, null, size(buffer), buffer);
+  };
+  try {
+    return await fn();
+  } finally {
+    process.stdout.write = held.stdout;
+    process.stderr.write = held.stderr;
+    fs.writeSync = held.writeSync;
+    fs.write = held.write;
+  }
+}
+
 // Every class name carried by a piece of HTML.
 export function classesInHtml(html) {
   const out = [];

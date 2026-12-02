@@ -19,7 +19,7 @@ import path from "node:path";
 import { execFileSync, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { DR_DIR, projectRoot, loadSettings, resolveRun, readJson, writeJson, writeText, argValue, git, isReadOnly, out } from "./lib.mjs";
-import { renderComponents, buildCss, classesInHtml } from "./render-lib.mjs";
+import { renderComponents, buildCss, classesInHtml, quietly } from "./render-lib.mjs";
 
 const root = projectRoot();
 const argv = process.argv.slice(2);
@@ -77,11 +77,13 @@ async function draw(lot, runDir, extraIds = [], sameProps = null) {
   const graph = readJson(path.join(runDir, "graph.json"));
   const only = new Set([...componentIdsOf(lot, graph), ...extraIds].filter((id) => graph.nodes.some((node) => node.id === id)));
   if (!only.size) return { css: "", renders: [], note: "This Lot names no component to draw." };
-  const result = renderComponents({ root, runDir, settings, only, sameProps });
-  if (result.unavailable) return { css: "", renders: [], note: result.unavailable };
-  const classFacts = readJson(path.join(runDir, "facts", "classes.json"), { byFile: {} });
-  const css = await buildCss({ root, settings, runDir, classes: [...Object.values(classFacts.byFile ?? {}).flatMap((byToken) => Object.keys(byToken)), ...result.renders.flatMap((render) => classesInHtml(render.html))] });
-  return { css: css.css, renders: result.renders, note: css.why ?? null };
+  return quietly(async () => {
+    const result = renderComponents({ root, runDir, settings, only, sameProps });
+    if (result.unavailable) return { css: "", renders: [], note: result.unavailable };
+    const classFacts = readJson(path.join(runDir, "facts", "classes.json"), { byFile: {} });
+    const css = await buildCss({ root, settings, runDir, classes: [...Object.values(classFacts.byFile ?? {}).flatMap((byToken) => Object.keys(byToken)), ...result.renders.flatMap((render) => classesInHtml(render.html))] });
+    return { css: css.css, renders: result.renders, note: css.why ?? null };
+  });
 }
 
 // What a drawing depends on: its HTML, the CSS rule of each class it carries, and the

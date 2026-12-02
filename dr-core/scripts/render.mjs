@@ -12,7 +12,7 @@
 // Frame is known it also has `approx: true` and a rough drawing made from the Frame's classes.
 import path from "node:path";
 import { projectRoot, loadSettings, resolveRun, readJson, writeJson, argValue, familyIndex, countBy, out } from "./lib.mjs";
-import { renderComponents, buildCss, classesInHtml } from "./render-lib.mjs";
+import { renderComponents, buildCss, classesInHtml, quietly } from "./render-lib.mjs";
 
 const root = projectRoot();
 const argv = process.argv.slice(2);
@@ -36,19 +36,22 @@ if (focus) {
   }
 }
 
-const result = renderComponents({ root, runDir: run.dir, settings, only, variants: !argv.includes("--no-variants") });
+const { result, css } = await quietly(async () => {
+  const result = renderComponents({ root, runDir: run.dir, settings, only, variants: !argv.includes("--no-variants") });
+  if (result.unavailable) return { result };
+  // The CSS covers every class of the project's code as well as the renders, so that a
+  // Pattern can be drawn from its classes on the board with the same stylesheet.
+  const classFacts = readJson(path.join(run.dir, "facts", "classes.json"), { byFile: {} });
+  const classes = [
+    ...Object.values(classFacts.byFile ?? {}).flatMap((byToken) => Object.keys(byToken)),
+    ...result.renders.flatMap((render) => classesInHtml(render.html)),
+  ];
+  return { result, css: await buildCss({ root, settings, runDir: run.dir, classes }) };
+});
 if (result.unavailable) {
   process.stderr.write(`dr render: ${result.unavailable}\n`);
   process.exit(1);
 }
-// The CSS covers every class of the project's code as well as the renders, so that a
-// Pattern can be drawn from its classes on the board with the same stylesheet.
-const classFacts = readJson(path.join(run.dir, "facts", "classes.json"), { byFile: {} });
-const classes = [
-  ...Object.values(classFacts.byFile ?? {}).flatMap((byToken) => Object.keys(byToken)),
-  ...result.renders.flatMap((render) => classesInHtml(render.html)),
-];
-const css = await buildCss({ root, settings, runDir: run.dir, classes });
 writeJson(outFile, { run: run.id, generatedAt: new Date().toISOString(), focus, css: css.css, cssFrom: css.how ?? null, cssMissing: css.why ?? null, renders: result.renders });
 
 const failed = result.renders.filter((render) => render.label === "usual" && !render.ok);
