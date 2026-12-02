@@ -40,7 +40,7 @@ export function writeText(file, text) {
 
 export function loadSettings(root = projectRoot()) {
   const file = path.join(root, DR_DIR, "settings.json");
-  if (!fs.existsSync(file)) fail(`no ${DR_DIR}/settings.json here. Run /dr-init first.`);
+  if (!fs.existsSync(file)) fail(`no ${DR_DIR}/settings.json here. Run /dr first: it sets the project up.`);
   return readJson(file);
 }
 
@@ -81,7 +81,7 @@ export function resolveRun(argv = process.argv.slice(2), root = projectRoot()) {
   const index = argv.indexOf("--run");
   const runs = listRuns(root);
   const id = index >= 0 ? argv[index + 1] : runs.at(-1);
-  if (!id || !runs.includes(id)) fail("no run found. Run /dr-scan first.");
+  if (!id || !runs.includes(id)) fail("no run found. Run /dr-audit first.");
   return { id, dir: path.join(runsDir(root), id) };
 }
 
@@ -160,15 +160,39 @@ export function walk(root, dirs, exclude = []) {
 
 // A finding id is stable across runs: it depends on the kind and the subject,
 // never on counts or wording, so the decision ledger can refer to it.
+// A Finding about a group whose members come and go (look-alike components, the
+// places a Pattern recurs) passes `idKey`: what the group is anchored on. Its id then
+// survives a member being added or removed, and the subject still lists the members.
 export function findingId(kind, subject) {
   const key = `${kind}|${[].concat(subject).map(String).sort().join("|")}`;
   return `${kind}-${crypto.createHash("sha1").update(key).digest("hex").slice(0, 8)}`;
 }
 
-export function finding({ kind, title, subject, zone, evidence = [], reach, options = [], data, confidence }) {
+// What a Finding asks of the owner:
+//   divergence  two things disagree, or look alike, and only the owner's eye can say
+//               which is meant: it goes on the decision board, one card each;
+//   policy      the same question asked once per component (no story, a state its
+//               siblings have, a token nothing uses): the owner settles the kind once
+//               with a Policy, and only the exceptions are asked one by one;
+//   info        nothing to choose.
+const POLICY_KINDS = new Set([
+  "story-missing", "story-orphan", "story-outdated-arg", "story-value-missing", "prop-value-unshown", "story-title",
+  "state-missing", "state-inconsistent", "token-unused", "token-undeclared", "breakpoint-oneoff", "inline-style", "component-unused",
+]);
+export function classOfFinding({ kind, options = [], data = {} }) {
+  if (options.length < 2) return "info";
+  // A colour a token already holds exactly changes nothing on screen: a rule can settle it.
+  if (kind === "raw-color") return (data.matchingTokens ?? []).length ? "policy" : "divergence";
+  // No visible keyboard focus on something a person operates is an accessibility gap: always shown one by one.
+  if (kind === "state-missing" && (data.missing ?? []).includes("focus") && ["interactive", "input"].includes(data.stateKind)) return "divergence";
+  return POLICY_KINDS.has(kind) ? "policy" : "divergence";
+}
+
+export function finding({ kind, title, subject, zone, evidence = [], reach, options = [], data, confidence, idKey }) {
   return {
-    id: findingId(kind, subject),
+    id: findingId(kind, idKey ?? subject),
     kind,
+    class: classOfFinding({ kind, options, data: data ?? {} }),
     title,
     subject: [].concat(subject),
     zone: zone ?? "unzoned",
@@ -336,6 +360,7 @@ export function filesOfFinding(finding, nodesById = new Map()) {
   }
   for (const item of finding.evidence ?? []) add(item?.file);
   for (const item of Array.isArray(finding.data?.files) ? finding.data.files : []) add(typeof item === "string" ? item : item?.file);
+  for (const item of Array.isArray(finding.data?.where) ? finding.data.where : []) add(item); // every file a value sits in, beyond the evidence shown
   return [...files].sort();
 }
 
@@ -371,6 +396,7 @@ export function familyIndex(runDir, graph, settings) {
   return index;
 }
 
+const SYSTEM_WIDE = /^(scale-|raw-color|recurring-value|token-|font-alias|breakpoint-oneoff|inline-style)/;
 // Does a Finding belong to a focus? The focus is one word or path from the owner:
 // a Zone, a Family, a component name, or part of a file path. Case does not matter.
 export function inFocus(finding, focus, { nodesById, families }) {
@@ -383,11 +409,87 @@ export function inFocus(finding, focus, { nodesById, families }) {
   }
   if (String(finding.data?.family ?? "").toLowerCase() === want) return true;
   if (want.length < 3) return false;
+  // Part of a path. A Finding about the whole system (a scale, a colour, a token) sits in many
+  // files and would match any word: it belongs to a path only when the focus is written as one.
+  if (SYSTEM_WIDE.test(finding.kind) && !want.includes("/")) return false;
   return filesOfFinding(finding, nodesById).some((file) => file.toLowerCase().includes(want));
 }
 
 export const offersChoice = (finding) => (finding.options ?? []).length >= 2;
 export const isJudged = (finding) => finding.source === "agent" || Boolean(finding.recommendation);
+export const classOf = (finding) => finding.class ?? classOfFinding(finding);
+
+// ---- Where a Finding stands ----------------------------------------------------
+
+export function loadLedger(root = projectRoot()) {
+  return readJson(path.join(root, DR_DIR, "decisions.json"), { decisions: {} }).decisions ?? {};
+}
+
+// info      nothing to choose
+// settled, applied, deferred   as the Decision ledger says
+// folded    the question is part of a larger one that is still to be answered, or was
+//           answered with a change (`supersededBy`): a Family's consolidation holds the
+//           Duplicates, the unused members and the story and state gaps of its members.
+//           It comes back as open when the larger one is settled as "keep".
+// open      waits for an answer
+export function statusOfFinding(finding, ledger = {}) {
+  if (!offersChoice(finding)) return "info";
+  const entry = ledger[finding.id];
+  if (entry && entry.status !== "open") return entry.status;
+  if (finding.supersededBy) {
+    const larger = ledger[finding.supersededBy];
+    const leftAsItIs = larger && (larger.status === "settled" || larger.status === "applied") && larger.choice === "keep";
+    if (!leftAsItIs) return "folded";
+  }
+  return "open";
+}
+
+// The Policy of a kind, from the Project settings: { choice, minConfidence } or null.
+// Written as "kind": "optionKey" or "kind": { "choice": "optionKey", "minConfidence": 0.8 }.
+export function policyOf(kind, settings = {}) {
+  const raw = (settings.policies ?? {})[kind];
+  if (!raw) return null;
+  if (typeof raw === "string") return { choice: raw, minConfidence: 0 };
+  if (typeof raw === "object" && typeof raw.choice === "string") return { choice: raw.choice, minConfidence: Number(raw.minConfidence) || 0 };
+  return null;
+}
+
+// Is this Finding one a rule can speak for? A policy-class Finding always; a divergence
+// only when the owner gave its whole kind a Policy and it is not one of the few of a
+// rule kind that always need the owner's eye.
+const MIXED_KINDS = new Set([...POLICY_KINDS, "raw-color"]);
+export function underRule(finding, settings = {}) {
+  if (classOf(finding) === "policy") return true;
+  return Boolean(policyOf(finding.kind, settings)) && !MIXED_KINDS.has(finding.kind);
+}
+
+// Does the Policy of its kind settle this Finding? Not when the owner pulled it out
+// (it has a ledger entry), not when it is not sure enough, not when the Policy says
+// "ask" (show each one), and not when the Finding is one of the few of a rule kind
+// that always need the owner's eye (no visible keyboard focus; a colour no token holds).
+export function policyCovers(finding, settings = {}, ledger = {}) {
+  const policy = policyOf(finding.kind, settings);
+  if (!policy || policy.choice === "ask" || ledger[finding.id]) return false;
+  if (!underRule(finding, settings)) return false;
+  return (finding.options ?? []).some((option) => option.key === policy.choice) && (finding.confidence ?? 1) >= policy.minConfidence;
+}
+
+// ---- What a script prints -------------------------------------------------------
+
+// One compact line of JSON: what the model needs to act. A list longer than `cap`
+// is cut and says how many were left out; the whole of it is in the files the
+// script wrote. Nothing a person must read is printed here.
+export function out(data, cap = 10) {
+  const trim = (value) => {
+    if (Array.isArray(value)) {
+      const kept = value.slice(0, cap).map(trim);
+      return value.length > cap ? [...kept, `…and ${value.length - cap} more`] : kept;
+    }
+    if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, trim(item)]));
+    return value;
+  };
+  process.stdout.write(`${JSON.stringify(trim(data))}\n`);
+}
 
 // ---- Classes that draw the same thing ------------------------------------------
 
@@ -416,4 +518,119 @@ export function sameLook(utility, tokenValues = new Map()) {
     if (value) return `${prefix}=${value}`;
   }
   return utility;
+}
+
+// ---- The elements a component draws, and its Frame ---------------------------
+
+// "max-w-md" -> ["max-w", "md"], "rounded=12px" -> ["rounded", "12px"], "flex" -> ["flex", ""].
+// A value is a size word, a number, a weight, an alignment or a raw value; anything else is part of the property.
+// Weights (`font-medium`) and alignments (`items-center`) are values too.
+const AXIS_VALUE = /^(\d[\w./%]*|px|full|screen|auto|none|xs|sm|md|lg|xl|\dxl|[a-z]+\/\d+|.*=.*|thin|extralight|light|normal|medium|semibold|bold|extrabold|black|start|end|center|between|around|evenly|stretch|baseline)$/;
+export function axisOf(utility) {
+  const equals = utility.indexOf("=");
+  if (equals > 0) return [utility.slice(0, equals), utility.slice(equals + 1)];
+  const dash = utility.lastIndexOf("-");
+  if (dash > 0 && AXIS_VALUE.test(utility.slice(dash + 1))) return [utility.slice(0, dash), utility.slice(dash + 1)];
+  return [utility, ""];
+}
+
+// The look of an element: its classes without state or breakpoint prefixes, tokens and raw values made alike.
+export function lookOf(classes, tokenValues = new Map()) {
+  return [...new Set(classes.map((token) => splitClass(token)).filter((part) => !part.variants.length && part.utility).map((part) => sameLook(part.utility, tokenValues)))].sort();
+}
+
+// Component id -> the elements it draws, in the order of the file. The scan names the
+// component each element sits in (`owner`); an element it could not place (a helper
+// declared beside the component, a run made by an older scan) goes to the component
+// declared last above it.
+export function elementsByComponent(graph, elements) {
+  const perFile = new Map();
+  for (const node of graph.nodes ?? []) {
+    if (node.kind !== "component") continue;
+    if (!perFile.has(node.file)) perFile.set(node.file, []);
+    perFile.get(node.file).push(node);
+  }
+  for (const list of perFile.values()) list.sort((a, b) => (a.line ?? 0) - (b.line ?? 0));
+  const out = new Map();
+  for (const element of elements ?? []) {
+    const siblings = perFile.get(element.file);
+    if (!siblings) continue;
+    const node = (element.owner && siblings.find((item) => item.name === element.owner || item.data?.exportName === element.owner))
+      || [...siblings].reverse().find((item) => (item.line ?? 0) <= element.line);
+    if (!node) continue;
+    if (!out.has(node.id)) out.set(node.id, []);
+    out.get(node.id).push(element);
+  }
+  for (const list of out.values()) list.sort((a, b) => a.line - b.line);
+  return out;
+}
+
+// A full-screen layer behind the thing itself (a backdrop): it covers the screen and
+// draws no box of its own. An element that covers the screen and also has a radius, a
+// shadow, a border or a maximum width is the box, not a layer behind it.
+const BOX = /^(rounded|shadow|border|max-w)([-=]|$)/;
+export function isLayer(look) {
+  return (look.includes("fixed") || look.includes("inset-0")) && !look.some((item) => BOX.test(item));
+}
+
+// The Frame of a component among the styled elements it draws: the outer one, or
+// the next when the outer one is only a layer. `looks` is [{ line, tag, look[] }] in file order.
+export function frameOf(looks) {
+  if (!looks.length) return null;
+  return isLayer(looks[0].look) && looks[1] ? looks[1] : looks[0];
+}
+
+// How alike two looks are, from 0 to 1: half from the classes they share exactly,
+// half from the properties they both set whatever the value, so that `rounded-md`
+// against `rounded-lg` counts as near and not as unrelated.
+export function lookSimilarity(a, b) {
+  const ratio = (setA, setB) => {
+    const union = new Set([...setA, ...setB]).size;
+    if (!union) return 0;
+    let shared = 0;
+    for (const item of setA) if (setB.has(item)) shared += 1;
+    return shared / union;
+  };
+  const exact = ratio(new Set(a), new Set(b));
+  const properties = ratio(new Set(a.map((item) => axisOf(item)[0])), new Set(b.map((item) => axisOf(item)[0])));
+  return (exact + properties) / 2;
+}
+
+// ---- How an import is resolved --------------------------------------------------
+
+// The compiler options that say how an import is resolved. TypeScript reads the file
+// itself, so a `paths` or `baseUrl` that comes from a config reached through `extends`
+// is seen. No file of the project is listed for this (readDirectory answers nothing).
+// `aliases` in the Project settings has the shape of `paths` (targets from the project
+// root) and covers an alias set in a bundler config, which is not read.
+// Returns { baseUrl, aliasRules: [{ pattern, targets[], base }] }, paths from the project root.
+export function importRules(root, settings, ts) {
+  const toRel = (abs) => path.relative(root, abs).split(path.sep).join("/") || ".";
+  let tsconfig = { baseUrl: null, pathsBase: ".", paths: {} };
+  for (const name of ["tsconfig.json", "jsconfig.json"]) {
+    const file = path.join(root, name);
+    if (!fs.existsSync(file)) continue;
+    try {
+      const host = { ...ts.sys, readDirectory: () => [], onUnRecoverableConfigFileDiagnostic: () => {} };
+      const options = ts.getParsedCommandLineOfConfigFile(file, {}, host)?.options;
+      if (options) {
+        tsconfig = {
+          baseUrl: options.baseUrl ? toRel(options.baseUrl) : null,
+          pathsBase: toRel(options.baseUrl ?? options.pathsBasePath ?? root),
+          paths: options.paths ?? {},
+        };
+        break;
+      }
+    } catch {
+      // fall through to the plain reading below
+    }
+    const plain = ts.readConfigFile(file, ts.sys.readFile).config?.compilerOptions ?? {};
+    tsconfig = { baseUrl: plain.baseUrl ?? null, pathsBase: plain.baseUrl ?? ".", paths: plain.paths ?? {} };
+    break;
+  }
+  const aliasRules = [
+    ...Object.entries(settings.aliases ?? {}).map(([pattern, targets]) => ({ pattern, targets: [].concat(targets), base: "." })),
+    ...Object.entries(tsconfig.paths).map(([pattern, targets]) => ({ pattern, targets, base: tsconfig.pathsBase })),
+  ].sort((a, b) => b.pattern.length - a.pattern.length);
+  return { baseUrl: tsconfig.baseUrl, aliasRules };
 }

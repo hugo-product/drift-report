@@ -244,15 +244,16 @@ patterns.sort((a, b) =>
   b.screens - a.screens || b.members.length - a.members.length || b.files.length - a.files.length
   || byText(a.files.join("|"), b.files.join("|")) || byText(a.representative.join(" "), b.representative.join(" ")));
 
-// The id of a finding comes from its subject, the list of files. Two patterns
-// spread over exactly the same files would collide, so the later one also carries
-// its most telling classes.
-const subjectsSeen = new Set();
+// The id of a finding is anchored on the look of the Pattern (its tag and its most
+// common form), not on the list of files: a place where it recurs can be reworked or
+// removed without the question, and its Decision, changing identity. The subject
+// still lists the files. Two Patterns with the same most common form get a number.
+const looksSeen = new Map();
 const findings = patterns.map((pattern) => {
-  let subject = pattern.files.slice(0, SUBJECT_CAP);
-  if (subjectsSeen.has(subject.join("|"))) subject = [...subject, `look:${pattern.telling.join(" ")}`];
-  for (let extra = 2; subjectsSeen.has(subject.join("|")); extra += 1) subject = [...pattern.files.slice(0, SUBJECT_CAP), `look:${pattern.representative.join(" ")}`, `n:${extra}`];
-  subjectsSeen.add(subject.join("|"));
+  const subject = pattern.files.slice(0, SUBJECT_CAP);
+  const lookKey = `look:<${pattern.tag}> ${[...pattern.representative].sort(byText).join(" ")}`;
+  looksSeen.set(lookKey, (looksSeen.get(lookKey) ?? 0) + 1);
+  const idKey = looksSeen.get(lookKey) === 1 ? lookKey : `${lookKey}|n:${looksSeen.get(lookKey)}`;
   const firstPerFile = pattern.files.map((file) => pattern.members.find((member) => member.element.file === file));
   const evidence = [...firstPerFile, ...pattern.members.filter((member) => !firstPerFile.includes(member))].slice(0, EVIDENCE_CAP).map((member) => ({
     file: member.element.file, line: member.element.line,
@@ -263,6 +264,7 @@ const findings = patterns.map((pattern) => {
   options.push({ key: "keep", label: "Leave these places as they are" });
   const item = finding({
     kind: "pattern",
+    idKey,
     title: `<${pattern.tag}> with ${pattern.telling.join(", ")} recurs in ${pattern.members.length} places over ${pattern.files.length} files`,
     subject,
     zone: pattern.zone,
@@ -299,7 +301,7 @@ writeFindings(run.dir, "patterns", findings, summary);
 
 writeJson(path.join(run.dir, "work", "patterns.json"), {
   run: run.id,
-  note: "Clusters of elements that look alike by their static classes. Brief for judging agents and for the visual check (dr-render).",
+  note: "Clusters of elements that look alike by their static classes. Brief for judging agents; the decision board draws each place from its classes.",
   thresholds: summary.thresholds,
   weights: { look: LOOK_WEIGHT, layout: LAYOUT_WEIGHT },
   clusters: patterns.map((pattern) => ({
@@ -345,7 +347,7 @@ const report = [
   `- Patterns that look like an existing component: ${summary.withNearestComponent} (the "Nearest component" column). Using it, or adding a variant to it, may be enough.`,
   `- Patterns with at least one place inside a component file that is already reused: ${alreadyComponent}. There the other places repeat the component by hand.`,
   `- Each pattern is one **Finding**. Options: make it a component, use or extend the nearest component when there is one, or keep.`,
-  `- The look-alike is by classes only; dr-render does the visual check.`,
+  `- The look-alike is by classes only; the decision board draws each place roughly, from those classes.`,
   "",
   `## Patterns by Reach (${patterns.length})`,
   "",
@@ -357,7 +359,7 @@ const report = [
   "## Limits",
   "",
   "- Static classes only. A class string built at run time (`bg-${tone}`) is not seen, and neither are styles that come from CSS files or inline styles.",
-  "- Look-alike is by classes, not by what is drawn: two elements with the same classes can still look different through their children, and two with different classes can look the same. The visual check comes from dr-render.",
+  "- Look-alike is by classes, not by what is drawn: two elements with the same classes can still look different through their children, and two with different classes can look the same. The decision board draws each place roughly, from its classes.",
   "- Only elements with 3 or more static classes are recorded by the scan, one element at a time: a pattern made of several nested elements shows up as its most distinctive element, not as a whole block.",
   "- Screens are counted per file through imports: every element in a reached file counts as reached.",
   "- The nearest component is the one whose file holds the most similar element or class set; it is a lead, not a match.",

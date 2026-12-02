@@ -307,6 +307,7 @@ for (const slot of [...rawColors.values()].sort((a, b) => b.count - a.count || c
       spellings: Object.fromEntries(sortedCounts(slot.spellings)),
       contexts: Object.fromEntries(sortedCounts(slot.contexts)),
       files: slot.files.size,
+      where: [...slot.files.keys()].sort(),
       matchingTokens: matching,
       nearestToken: nearest,
     },
@@ -511,7 +512,8 @@ for (const [name, info] of Object.entries(SCALE_INFO)) {
     options: hasProposal
       ? [{ key: "adopt-proposed", label: "Adopt the suggested scale" }, { key: "adjust", label: "Adjust the suggestion, then adopt it" }, KEEP]
       : [],
-    data: { histogram, proposed },
+    // `where`: every file that holds a value the suggestion moves, so that a Lot can name them all.
+    data: { histogram, proposed, where: [...new Set(entries.filter((entry) => moved.has(entry.value)).flatMap((entry) => [...entry.files.keys()]))].sort() },
   }));
 }
 
@@ -552,7 +554,7 @@ for (const entry of [...recurring.values()].sort((a, b) => b.count - a.count || 
     reach: { screens: maxScreens(entry.files.keys()), uses: entry.count },
     evidence: entry.samples.slice(0, 10),
     options,
-    data: { group: entry.group, value: entry.value, px, spellings: Object.fromEntries(spellings), files: entry.files.size, matchingTokens: matching, scaleStep: step },
+    data: { group: entry.group, value: entry.value, px, spellings: Object.fromEntries(spellings), files: entry.files.size, where: [...entry.files.keys()].sort(), matchingTokens: matching, scaleStep: step },
   }));
 }
 

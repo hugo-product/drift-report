@@ -57,7 +57,7 @@ const pagesDir = ["pages", "src/pages"].find((dir) => exists(dir));
 if (framework === "next" && appDir) screens = { kind: "next-app", dir: appDir };
 else if (pagesDir) screens = { kind: "globs", include: [`${pagesDir}/**/*.{tsx,jsx}`] };
 else if (exists("src/routes")) screens = { kind: "globs", include: ["src/routes/**/*.{tsx,jsx}"] };
-if (screens.kind === "none") notes.push("No screens were found. Tell dr-init where the screens (routes, pages) live, or Reach will be 0 everywhere.");
+if (screens.kind === "none") notes.push("No screens were found. Say in the settings where the screens (routes, pages) live, or Reach will be 0 everywhere.");
 
 // Token files: CSS files that declare custom properties, biggest first.
 const cssFiles = walk(root, sourceDirs.length ? sourceDirs : ["."], []).filter((file) => file.endsWith(".css"));
@@ -80,14 +80,11 @@ for (const dir of sourceDirs) zones.push({ name: dir, include: [`${dir}/**`] });
 
 const readOnlyHints = ["slices", "generated", "vendor", "__generated__"].filter((dir) => exists(dir)).map((dir) => `${dir}/**`);
 
-// Which reference system looks closest.
-let referenceSystem = null;
-if (exists("components.json") || has("@radix-ui/react-slot") || has("radix-ui")) referenceSystem = "shadcn-radix";
-else if (has("@mui/material")) referenceSystem = "material-3";
-else if (has("@carbon/react")) referenceSystem = "carbon";
-else if (has("@shopify/polaris")) referenceSystem = "polaris";
-else if (has("@atlaskit/tokens")) referenceSystem = "atlassian";
-else if (has("@primer/react")) referenceSystem = "primer";
+// A component kit the project builds on: its wrappers are often the intended single entry point.
+const componentKit = exists("components.json") || has("@radix-ui/react-slot") || has("radix-ui") ? "shadcn / Radix" : has("@mui/material") ? "MUI" : has("@carbon/react") ? "Carbon" : has("@shopify/polaris") ? "Polaris" : has("@primer/react") ? "Primer" : null;
+if (componentKit) notes.push(`The project builds on ${componentKit}. A component drawn by one of its primitives has no Frame the scan can see, and a thin wrapper around a primitive is usually meant.`);
+// What the drawings need: the project's own react-dom and Tailwind, installed.
+if (!has("react-dom")) notes.push("`react-dom` is not among the project's packages: components cannot be drawn for the decision board.");
 
 const proposal = {
   version: 1,
@@ -99,9 +96,9 @@ const proposal = {
   screens,
   zones,
   readOnly: [],
-  referenceSystem,
   reportLanguage: "en",
   workingRules: "",
+  storyTree: { template: "Components/{family}/{name}" },
 };
 
 process.stdout.write(`${JSON.stringify({

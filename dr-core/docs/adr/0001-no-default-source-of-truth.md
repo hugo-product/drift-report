@@ -11,4 +11,4 @@ We chose this over "the app is the truth and Storybook catches up" because neith
 ## Consequences
 
 - No skill in the suite may change code or stories to resolve a Divergence without a settled Decision.
-- The audit is only as fast as the owner's answers, so Decisions are asked in groups of the same subject.
+- The audit is only as fast as the owner's answers. [ADR 0002](./0002-policies-and-the-board.md) says how they are asked: by eye on a board, and once per kind where the same question repeats.

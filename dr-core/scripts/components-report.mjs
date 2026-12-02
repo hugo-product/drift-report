@@ -8,7 +8,10 @@
 // the judging agents) and reports/components.md
 import fs from "node:fs";
 import path from "node:path";
-import { loadSettings, resolveRun, readJson, writeJson, writeText, finding, writeFindings, mdTable, splitClass, loadTokenValues, sameLook } from "./lib.mjs";
+import {
+  loadSettings, resolveRun, readJson, writeJson, writeText, finding, writeFindings, mdTable, loadTokenValues,
+  lookOf, elementsByComponent, frameOf, axisOf,
+} from "./lib.mjs";
 
 const root = process.cwd();
 const defaults = readJson(new URL("../defaults.json", import.meta.url));
@@ -16,11 +19,14 @@ const settings = mergeSettings(defaults, loadSettings(root));
 const run = resolveRun();
 
 const graph = readJson(path.join(run.dir, "graph.json"));
-const classFacts = readJson(path.join(run.dir, "facts", "classes.json"), { byFile: {} });
+const elementFacts = readJson(path.join(run.dir, "facts", "elements.json"), { elements: [] }).elements ?? [];
 const fileFacts = readJson(path.join(run.dir, "facts", "files.json"), { files: [], imports: {} });
 
 const thresholds = settings.thresholds ?? {};
-const DUPLICATE_SCORE = thresholds.duplicateScore ?? 0.55;
+const DUPLICATE_SCORE = thresholds.duplicateScore ?? 0.45;
+const DUPLICATE_LOOK = thresholds.duplicateLook ?? 0.7; // two components of different Families: how alike their Frames must be
+const LOOK_MIN_CLASSES = thresholds.duplicateLookMinClasses ?? 5; // …and how many classes each Frame must have to count
+const PAIRS_CAP = 20;
 const AUTO_FAMILY_MIN = thresholds.autoFamilyMembers ?? 4;
 const WEIGHTS = { name: 0.3, props: 0.3, classes: 0.4 };
 const TABLE_CAP = 40;
@@ -70,21 +76,19 @@ function wordsOf(name) {
 
 const IGNORED_PROPS = new Set(["children", "className"]);
 
-// Two classes that draw the same thing count as the same class (see sameLook in lib.mjs).
-// Without this, a component that uses the token and its twin that hard-codes the
-// value look less alike than they are, which is the commonest kind of Duplicate.
+// What a component draws is its Frame: the classes of its outer element (see frameOf
+// in lib.mjs), not every class of its file. Two members that only put content into
+// the same Frame share a footer and a row of buttons, and would otherwise look more
+// alike than the two components that really draw the same box twice.
+// Two classes that draw the same thing count as the same class (see sameLook in lib.mjs):
+// a component that uses the token and its twin that hard-codes the value are the commonest Duplicate.
 const tokenValues = loadTokenValues(run.dir);
-const classSets = new Map();
-function classSetOf(file) {
-  if (!classSets.has(file)) {
-    const set = new Set();
-    for (const token of Object.keys(classFacts.byFile[file] ?? {})) {
-      const { utility } = splitClass(token);
-      if (utility) set.add(sameLook(utility, tokenValues));
-    }
-    classSets.set(file, set);
-  }
-  return classSets.get(file);
+const elementsOfComponent = elementsByComponent(graph, elementFacts);
+function frameLookOf(id) {
+  const looks = (elementsOfComponent.get(id) ?? [])
+    .map((element) => ({ line: element.line, tag: element.tag, look: lookOf(element.classes, tokenValues) }))
+    .filter((item) => item.look.length >= 3);
+  return frameOf(looks);
 }
 
 const components = graph.nodes
@@ -107,10 +111,15 @@ const components = graph.nodes
       words,
       wordSet: new Set(words.map((word) => word.toLowerCase())),
       propSet: new Set((data.props ?? []).map((prop) => prop.name).filter((name) => !IGNORED_PROPS.has(name))),
+      frame: frameLookOf(node.id),
     };
   })
   .sort((a, b) => cmp(a.id, b.id));
 const byId = new Map(components.map((component) => [component.id, component]));
+for (const component of components) {
+  component.lookSet = new Set(component.frame?.look ?? []);
+  component.lookProperties = new Set((component.frame?.look ?? []).map((item) => axisOf(item)[0]));
+}
 
 const rendersPairs = new Set();
 for (const edge of graph.edges ?? []) if (edge.kind === "renders") rendersPairs.add(`${edge.from}>${edge.to}`);
@@ -147,6 +156,17 @@ for (const component of components) {
   if (!familyMembers.has(component.family)) familyMembers.set(component.family, []);
   familyMembers.get(component.family).push(component);
 }
+// A member that renders another member of its Family is built on it: it brings content
+// (or a preset) to that member's Frame. It is not compared as a Duplicate of anything;
+// what to do with it is the Family's consolidation (the consolidate audit).
+for (const component of components) component.builtOn = [];
+for (const edge of graph.edges ?? []) {
+  if (edge.kind !== "renders") continue;
+  const from = byId.get(edge.from);
+  const to = byId.get(edge.to);
+  if (from && to && from.family !== NONE && from.family === to.family && !from.builtOn.includes(to.id)) from.builtOn.push(to.id);
+}
+const basesOfOthers = new Set(components.flatMap((component) => component.builtOn));
 const families = [...familyMembers.entries()]
   .map(([name, members]) => ({ name, auto: autoFamilies.has(name), members: members.sort((a, b) => b.callSites - a.callSites || cmp(a.id, b.id)) }))
   .sort((a, b) => Number(a.name === NONE) - Number(b.name === NONE) || b.members.length - a.members.length || cmp(a.name, b.name));
@@ -159,6 +179,8 @@ writeJson(path.join(run.dir, "work", "families.json"), {
     members: family.members.map((member) => ({
       id: member.id, name: member.name, file: member.file, zone: member.zone, readOnly: member.readOnly,
       callSites: member.callSites, screens: member.screens, props: member.props, variants: member.variants, hasStory: member.hasStory,
+      builtOn: member.builtOn.map((id) => byId.get(id)?.name ?? id).sort(cmp),
+      frame: member.frame ? { line: member.frame.line, tag: member.frame.tag, look: member.frame.look } : null,
     })),
   })),
 });
@@ -220,13 +242,22 @@ for (const [, members] of [...byBase.entries()].sort((a, b) => cmp(a[0], b[0])))
 
 // ---- duplicate-candidate ----------------------------------------------------
 
+const ratio = (a, b) => {
+  const union = new Set([...a, ...b]).size;
+  if (!union) return 0;
+  let shared = 0;
+  for (const item of a) if (b.has(item)) shared += 1;
+  return shared / union;
+};
+// How alike two Frames are (lookSimilarity in lib.mjs, on sets made once): half from
+// the classes shared exactly, half from the properties both set whatever the value.
+const frameLikeness = (a, b) => (a.frame && b.frame ? (ratio(a.lookSet, b.lookSet) + ratio(a.lookProperties, b.lookProperties)) / 2 : null);
+
 function scorePair(a, b) {
-  const sameFile = a.file === b.file;
   const signals = {
     name: jaccard(a.wordSet, b.wordSet) ?? 0,
     props: jaccard(a.propSet, b.propSet),
-    // Classes are counted per file, so two components of one file cannot be told apart.
-    classes: sameFile ? null : jaccard(classSetOf(a.file), classSetOf(b.file)),
+    classes: frameLikeness(a, b),
   };
   let weight = 0;
   let total = 0;
@@ -239,62 +270,89 @@ function scorePair(a, b) {
   }
   // A name alone is not a signal: with fewer than two signals the missing ones count as 0.
   const score = available >= 2 ? total / weight : total;
-  return { score, signals, sameFile };
+  return { score, signals };
 }
 
-const parent = new Map();
-const find = (id) => {
-  while (parent.get(id) !== id) {
-    parent.set(id, parent.get(parent.get(id)));
-    id = parent.get(id);
-  }
-  return id;
-};
+// Who is compared: every component that is not built on a member of its own Family.
+// Inside a Family the three signals are weighed. Across Families (and for components
+// in no Family) the names say nothing, so only two Frames that look alike are kept:
+// a `Pill` and a `Badge`, a `Sheet` and a `Drawer`.
+const candidates = components.filter((component) => !component.builtOn.length);
 const keptPairs = [];
 let pairsScored = 0;
-for (const family of families) {
-  if (family.name === NONE) continue;
-  const members = [...family.members].sort((a, b) => cmp(a.id, b.id));
-  for (let i = 0; i < members.length; i += 1) {
-    for (let j = i + 1; j < members.length; j += 1) {
-      const a = members[i];
-      const b = members[j];
+for (let i = 0; i < candidates.length; i += 1) {
+  for (let j = i + 1; j < candidates.length; j += 1) {
+    const a = candidates[i];
+    const b = candidates[j];
+    if (rendersPairs.has(`${a.id}>${b.id}`) || rendersPairs.has(`${b.id}>${a.id}`)) continue;
+    const sameFamily = a.family !== NONE && a.family === b.family;
+    let score;
+    let signals;
+    if (sameFamily) {
       pairsScored += 1;
-      const { score, signals, sameFile } = scorePair(a, b);
-      if (score < DUPLICATE_SCORE) continue;
-      const sharedProps = [...a.propSet].filter((name) => b.propSet.has(name)).sort(cmp);
-      const classesA = sameFile ? new Set() : classSetOf(a.file);
-      const classesB = sameFile ? new Set() : classSetOf(b.file);
-      keptPairs.push({
-        a: a.id, b: b.id, family: family.name, score: round(score),
-        name: round(signals.name), props: signals.props == null ? null : round(signals.props), classes: signals.classes == null ? null : round(signals.classes),
-        sharedProps: sharedProps.slice(0, 20),
-        sharedClasses: [...classesA].filter((item) => classesB.has(item)).length,
-        sameFile,
-        oneRendersTheOther: rendersPairs.has(`${a.id}>${b.id}`) || rendersPairs.has(`${b.id}>${a.id}`),
-      });
-      for (const id of [a.id, b.id]) if (!parent.has(id)) parent.set(id, id);
-      parent.set(find(a.id), find(b.id));
+      ({ score, signals } = scorePair(a, b));
+      // Kept on the weighed score, or on the Frames alone when they are as alike as is asked
+      // across Families: unlike prop names (`tone` here, `status` there) must not hide a twin.
+      const framesAlike = signals.classes != null && signals.classes >= DUPLICATE_LOOK && a.lookSet.size >= LOOK_MIN_CLASSES && b.lookSet.size >= LOOK_MIN_CLASSES;
+      if (score < DUPLICATE_SCORE && !framesAlike) continue;
+      if (framesAlike) score = Math.max(score, signals.classes);
+    } else {
+      if (a.lookSet.size < LOOK_MIN_CLASSES || b.lookSet.size < LOOK_MIN_CLASSES) continue;
+      pairsScored += 1;
+      const classes = frameLikeness(a, b);
+      if (classes < DUPLICATE_LOOK) continue;
+      signals = { name: jaccard(a.wordSet, b.wordSet) ?? 0, props: jaccard(a.propSet, b.propSet), classes };
+      score = classes;
     }
+    keptPairs.push({
+      a: a.id, b: b.id, family: sameFamily ? a.family : null, score: round(score),
+      name: round(signals.name), props: signals.props == null ? null : round(signals.props), classes: signals.classes == null ? null : round(signals.classes),
+      sharedProps: [...a.propSet].filter((name) => b.propSet.has(name)).sort(cmp).slice(0, 20),
+      sharedClasses: [...a.lookSet].filter((item) => b.lookSet.has(item)).length,
+      sameFile: a.file === b.file,
+    });
   }
 }
-const clusters = new Map();
+
+// One Finding per base. The base is the member the others are compared with: one
+// that other components are built on first, then the most used. A Finding holds the
+// base and the components that look like the base itself; it is not stretched to
+// what only looks like one of those (A like B, B like C, A unlike C stays two questions).
+// Its id is anchored on the base, so it survives a member being removed or added.
+const neighbours = new Map();
 for (const pair of keptPairs) {
-  const key = find(pair.a);
-  if (!clusters.has(key)) clusters.set(key, { pairs: [], ids: new Set() });
-  const cluster = clusters.get(key);
-  cluster.pairs.push(pair);
-  cluster.ids.add(pair.a).add(pair.b);
+  for (const [from, to] of [[pair.a, pair.b], [pair.b, pair.a]]) {
+    if (!neighbours.has(from)) neighbours.set(from, new Map());
+    neighbours.get(from).set(to, pair);
+  }
 }
-for (const cluster of clusters.values()) {
-  const members = [...cluster.ids].sort(cmp).map((id) => byId.get(id)).sort((a, b) => b.callSites - a.callSites || cmp(a.id, b.id));
-  const pairs = cluster.pairs.sort((a, b) => b.score - a.score || cmp(a.a, b.a) || cmp(a.b, b.b));
-  const confidence = round(sum(pairs, (pair) => pair.score) / pairs.length);
-  const names = members.map((member) => member.name);
+const baseOrder = [...neighbours.keys()].map((id) => byId.get(id)).sort((a, b) =>
+  Number(basesOfOthers.has(b.id)) - Number(basesOfOthers.has(a.id)) || b.callSites - a.callSites || neighbours.get(b.id).size - neighbours.get(a.id).size || cmp(a.id, b.id));
+const taken = new Set();
+const builtOnBy = new Map(); // base id -> members built on it
+for (const component of components) for (const id of component.builtOn) {
+  if (!builtOnBy.has(id)) builtOnBy.set(id, []);
+  builtOnBy.get(id).push(component);
+}
+for (const base of baseOrder) {
+  if (taken.has(base.id)) continue;
+  const alike = [...neighbours.get(base.id).entries()].filter(([id]) => !taken.has(id));
+  if (!alike.length) continue;
+  taken.add(base.id);
+  for (const [id] of alike) taken.add(id);
+  const members = [base, ...alike.map(([id]) => byId.get(id)).sort((a, b) => b.callSites - a.callSites || cmp(a.id, b.id))];
+  const ids = new Set(members.map((member) => member.id));
+  const basePairs = alike.map(([, pair]) => pair);
+  const pairs = keptPairs.filter((pair) => ids.has(pair.a) && ids.has(pair.b)).sort((a, b) => b.score - a.score || cmp(a.a, b.a) || cmp(a.b, b.b));
+  const confidence = round(sum(basePairs, (pair) => pair.score) / basePairs.length);
+  const familyNames = [...new Set(members.map((member) => member.family))];
+  const oneFamily = familyNames.length === 1 && familyNames[0] !== NONE;
+  const builtOnThem = members.flatMap((member) => (builtOnBy.get(member.id) ?? []).map((item) => ({ name: item.name, file: item.file, on: member.name })));
   const readOnly = members.filter((member) => member.readOnly).map((member) => member.id);
   findings.push(finding({
     kind: "duplicate-candidate",
-    title: `${listNames(names)} look like the same component`,
+    idKey: `base:${base.id}`,
+    title: `${listNames(members.map((member) => member.name))} look like the same component${oneFamily ? "" : ", under unlike names"}`,
     subject: members.map((member) => member.id).sort(cmp),
     zone: mainZone(members),
     reach: reachOf(members),
@@ -306,11 +364,16 @@ for (const cluster of clusters.values()) {
       { key: "keep", label: members.length === 2 ? "Keep both" : "Keep them all" },
     ],
     data: {
-      family: pairs[0].family,
-      members: memberData(members),
-      pairs,
+      family: oneFamily ? familyNames[0] : null,
+      families: familyNames.sort(cmp),
+      base: base.id,
+      members: memberData(members).map((member) => ({ ...member, frame: byId.get(member.id).frame?.look ?? null })),
+      pairs: pairs.slice(0, PAIRS_CAP),
+      pairsLeftOut: Math.max(0, pairs.length - PAIRS_CAP),
+      builtOnThem: builtOnThem.slice(0, 40),
+      builtOnThemCount: builtOnThem.length,
       readOnly,
-      note: "A candidate from names, prop names and classes. A judging agent then reads the files to confirm the components play the same role.",
+      note: "A candidate from names, prop names and the classes of each component's outer element. A judging agent then reads the files to confirm the components play the same role.",
     },
   }));
 }
@@ -387,7 +450,10 @@ const byKind = Object.fromEntries(KIND_ORDER.map((kind) => [kind, of(kind).lengt
 const summary = {
   run: run.id, components: components.length, families: families.filter((family) => family.name !== NONE).length,
   autoFamilies: [...autoFamilies].sort(cmp), withoutFamily: familyMembers.get(NONE)?.length ?? 0,
+  builtOnAnotherMember: components.filter((component) => component.builtOn.length).length,
+  withoutFrame: components.filter((component) => !component.builtOn.length && !component.frame).length,
   pairsScored, findings: findings.length, byKind,
+  duplicatesAcrossFamilies: findings.filter((entry) => entry.kind === "duplicate-candidate" && !entry.data.family).length,
 };
 writeFindings(run.dir, "components", findings, summary);
 
@@ -408,7 +474,8 @@ const inDuplicates = new Set(duplicates.flatMap((entry) => entry.subject)).size;
 lines.push("# Components", "", `Run ${run.id}. Every line below is a **Finding** for the owner to settle; nothing has been changed.`, "", "## Summary", "");
 lines.push(`- ${plural(components.length, "component")}; ${withStory} shown in a story, ${components.length - withStory} not.`);
 lines.push(`- ${summary.families} ${summary.families === 1 ? "**Family**" : "**Families**"} (${autoFamilies.size} found from shared final words: ${[...autoFamilies].sort(cmp).join(", ") || "none"}); ${plural(none, "component")} in no **Family**.`);
-lines.push(`- ${plural(duplicates.length, "Duplicate candidate")} covering ${plural(inDuplicates, "component")} (score of ${DUPLICATE_SCORE} or more). They are candidates: a judging agent then reads the files to confirm they play the same role.`);
+lines.push(`- ${plural(duplicates.length, "Duplicate candidate")} covering ${plural(inDuplicates, "component")} (score of ${DUPLICATE_SCORE} or more inside a **Family**; **Frames** alike at ${DUPLICATE_LOOK} or more across Families), ${summary.duplicatesAcrossFamilies} of them under unlike names. They are candidates: a judging agent then reads the files to confirm they play the same role.`);
+lines.push(`- ${plural(summary.builtOnAnotherMember, "component")} built on another member of ${summary.builtOnAnotherMember === 1 ? "its" : "their"} **Family** (not compared: see below); ${plural(summary.withoutFrame, "other component")} with no **Frame** the scan can see, compared by name and props only.`);
 lines.push(`- ${plural(sameNames.length, "name")} shared by components or files in different folders.`);
 lines.push(`- ${plural(unused.length, "component")} with no call site and no story; ${unused.filter((entry) => entry.data.lowerConfidence).length} of them with a lower confidence (routing file or possible dynamic use).`);
 lines.push("- Variant candidates are not reported in this pass (see Limits).", "");
@@ -431,24 +498,36 @@ else {
 }
 
 lines.push("## Duplicate candidates", "");
-if (!duplicates.length) lines.push(`No pair inside a **Family** reaches the score of ${DUPLICATE_SCORE}.`, "");
+if (!duplicates.length) lines.push(`No pair inside a **Family** reaches the score of ${DUPLICATE_SCORE}, and no two **Frames** of different Families are alike at ${DUPLICATE_LOOK} or more.`, "");
 else {
   lines.push(
-    "Components of one **Family** that look alike by name, prop names and classes. These are candidates, not confirmed **Duplicates**: a judging agent then reads the files to confirm they play the same role for the person using the interface.",
+    "Components that look alike by name, prop names and the classes of their **Frame** (their outer element). These are candidates, not confirmed **Duplicates**: a judging agent then reads the files to confirm they play the same role for the person using the interface.",
     "",
-    "Options for each: merge into one component (the others become variants), keep one base and add explicit variants, or keep them. Ordered by call sites × confidence. The three signals go from 0 (nothing shared) to 1 (identical); a dash means there was nothing to compare.",
+    "Each line has a base (the member others are built on, or the most used) and the components that look like it. Options for each: merge into one component (the others become variants), keep one base and add explicit variants, or keep them. Ordered by call sites × confidence. The three signals go from 0 (nothing shared) to 1 (identical); a dash means there was nothing to compare.",
     "",
   );
   const signal = (value) => (value == null ? "–" : value.toFixed(2));
-  capped(["Components", "Family", "Confidence", "Call sites", "Screens", "Name", "Props", "Classes", "Files"], duplicates.map((entry) => {
+  capped(["Base", "Looks like it", "Family", "Confidence", "Call sites", "Screens", "Name", "Props", "Frame", "Built on them", "Files"], duplicates.map((entry) => {
     const best = entry.data.pairs[0];
+    const base = entry.data.members.find((member) => member.id === entry.data.base);
     return [
-      entry.data.members.map((member) => member.name).join(", "), entry.data.family, entry.confidence.toFixed(2), entry.reach.uses, entry.reach.screens,
-      signal(best.name), signal(best.props), signal(best.classes),
+      base.name, entry.data.members.filter((member) => member !== base).map((member) => member.name).join(", "),
+      entry.data.family ?? entry.data.families.join(" / "), entry.confidence.toFixed(2), entry.reach.uses, entry.reach.screens,
+      signal(best.name), signal(best.props), signal(best.classes), entry.data.builtOnThemCount || "",
       entry.data.members.map((member) => member.file).slice(0, 3).join(", ") + (entry.data.members.length > 3 ? `, and ${entry.data.members.length - 3} more` : ""),
     ];
   }), "candidates");
-  lines.push("For a group of three or more, the signals shown are those of its closest pair; every pair is in the JSON.", "");
+  lines.push("For a group of three or more, the signals shown are those of its closest pair; the pairs are in the JSON.", "");
+}
+
+const builtOnRows = components.filter((component) => component.builtOn.length).sort((a, b) => cmp(a.family, b.family) || b.callSites - a.callSites || cmp(a.id, b.id));
+lines.push("## Built on another member", "");
+if (!builtOnRows.length) lines.push("None.", "");
+else {
+  lines.push("These components render another member of their own **Family**: they bring content, or a preset, to that member's **Frame**. They are not compared as **Duplicates**. Whether each stays a component is settled with the whole Family, on its card of the decision board.", "");
+  capped(["Component", "Family", "Built on", "Call sites", "File"], builtOnRows.map((component) => [
+    component.name, component.family, component.builtOn.map((id) => byId.get(id)?.name ?? id).sort(cmp).join(", "), component.callSites, component.file,
+  ]), "components", "work/families.json");
 }
 
 lines.push("## Components nothing uses", "");
@@ -462,10 +541,10 @@ else {
 
 lines.push("## Limits", "");
 lines.push("- Syntax only: the files are read, not run. Props that come from an imported type are listed under `extends`, not expanded, so they do not count in the prop comparison.");
-lines.push("- Screens are counted per file through imports: every component in a reached file counts as reached.");
+lines.push("- Screens are counted per component, by following what renders it up to a screen. A component only reached through a value (a map of components, a lazy import the scan cannot follow) shows 0 screens.");
 lines.push("- A prop passed through a spread or built at run time is counted, not resolved.");
-lines.push("- A class string built at run time (`bg-${tone}`) is not seen. Classes are counted per file, so two components in the same file are compared by name and props only.");
-lines.push("- A **Duplicate** candidate is a score, not a judgement: two components can share classes and props and still play different roles, and two real **Duplicates** with unlike code can be missed. Only components of the same **Family** are compared; the ones in no **Family** are not.");
+lines.push("- A class string built at run time (`bg-${tone}`) is not seen. A **Frame** is the outer element with three static classes or more; one drawn by a CSS file, an inline style or a library primitive is not seen, and such a component is compared by name and props only.");
+lines.push(`- A **Duplicate** candidate is a score, not a judgement: two components can share classes and props and still play different roles, and two real **Duplicates** with unlike code can be missed. Across Families, and for components in no **Family**, only two Frames of ${LOOK_MIN_CLASSES} classes or more that look alike are kept.`);
 lines.push("- A component rendered only through a value (a map of components, a prop, a lazy import the scan cannot follow) has no call site here. It is listed as unused with a lower confidence when its name is mentioned elsewhere.");
 lines.push("- Variant candidates (call sites that often pass the same override) are skipped: the scan drops `className` at call sites and counts each prop on its own, not the combinations, so this cannot be drawn soundly from the data.", "");
 

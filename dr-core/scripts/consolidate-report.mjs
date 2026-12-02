@@ -12,7 +12,7 @@
 import path from "node:path";
 import {
   projectRoot, loadSettings, resolveRun, readJson, writeJson, writeText, finding, writeFindings, mdTable,
-  splitClass, loadTokenValues, sameLook, argValue, fail,
+  loadTokenValues, argValue, fail, axisOf, lookOf, elementsByComponent, frameOf, isLayer,
 } from "./lib.mjs";
 
 const root = projectRoot();
@@ -29,7 +29,7 @@ const run = resolveRun(argv, root);
 const graph = readJson(path.join(run.dir, "graph.json"));
 const familiesFile = path.join(run.dir, "work", "families.json");
 const families = readJson(familiesFile, null)?.families;
-if (!families) fail("the Families are not known for this run. Run /dr-components first (it writes work/families.json).");
+if (!families) fail("the Families are not known for this run. Run the components audit first (components-report.mjs writes work/families.json); audit.mjs runs them in order.");
 const only = argValue("--family", argv);
 const elements = readJson(path.join(run.dir, "facts", "elements.json"), { elements: [] }).elements ?? [];
 const tokenValues = loadTokenValues(run.dir);
@@ -45,44 +45,15 @@ for (const edge of graph.edges ?? []) {
   renderedBy.get(edge.to).push(edge.from);
 }
 
-// The elements each component draws: those of its file between its line and the next component's.
-const componentsByFile = new Map();
-for (const node of graph.nodes) {
-  if (node.kind !== "component") continue;
-  if (!componentsByFile.has(node.file)) componentsByFile.set(node.file, []);
-  componentsByFile.get(node.file).push(node);
-}
-for (const list of componentsByFile.values()) list.sort((a, b) => (a.line ?? 0) - (b.line ?? 0));
-const elementsByFile = new Map();
-for (const element of elements) {
-  if (!elementsByFile.has(element.file)) elementsByFile.set(element.file, []);
-  elementsByFile.get(element.file).push(element);
-}
-function elementsOf(node) {
-  const siblings = componentsByFile.get(node.file) ?? [];
-  const next = siblings[siblings.indexOf(node) + 1];
-  const from = node.line ?? 0;
-  const to = next?.line ?? Infinity;
-  return (elementsByFile.get(node.file) ?? []).filter((element) => element.line >= from && element.line < to).sort((a, b) => a.line - b.line);
-}
-// The look of an element: its classes without state or breakpoint prefixes, tokens and raw values made alike.
-const lookOf = (element) => [...new Set(element.classes.map((token) => splitClass(token)).filter((part) => !part.variants.length && part.utility).map((part) => sameLook(part.utility, tokenValues)))].sort();
+// The elements each component draws.
+const elementsOfComponent = elementsByComponent(graph, elements);
+const elementsOf = (node) => elementsOfComponent.get(node.id) ?? [];
 const jaccard = (a, b) => {
   const setA = new Set(a);
   const setB = new Set(b);
   const union = new Set([...setA, ...setB]).size;
   return union ? [...setA].filter((item) => setB.has(item)).length / union : 0;
 };
-// "max-w-md" -> ["max-w", "md"], "rounded=12px" -> ["rounded", "12px"], "flex" -> ["flex", ""].
-// A value is a size word, a number, or a raw value; anything else is part of the property.
-const VALUE = /^(\d[\w./%]*|px|full|screen|auto|none|xs|sm|md|lg|xl|\dxl|[a-z]+\/\d+|.*=.*)$/;
-function axisOf(utility) {
-  const equals = utility.indexOf("=");
-  if (equals > 0) return [utility.slice(0, equals), utility.slice(equals + 1)];
-  const dash = utility.lastIndexOf("-");
-  if (dash > 0 && VALUE.test(utility.slice(dash + 1))) return [utility.slice(0, dash), utility.slice(dash + 1)];
-  return [utility, ""];
-}
 const plural = (n, word, many = `${word}s`) => `${n} ${n === 1 ? word : many}`;
 const round = (value) => Math.round(value * 100) / 100;
 
@@ -100,10 +71,9 @@ for (const family of families) {
   const members = family.members.map((member) => {
     const node = nodes.get(member.id);
     const own = node ? elementsOf(node) : [];
-    const looks = own.map((element) => ({ line: element.line, tag: element.tag, look: lookOf(element) })).filter((item) => item.look.length >= 3);
-    // The Frame is drawn by the outer elements: the first one, and the second when the first is a full-screen layer.
-    const isLayer = (item) => item.look.includes("fixed") || item.look.includes("inset-0");
-    const frame = looks.length ? (isLayer(looks[0]) && looks[1] ? looks[1] : looks[0]) : null;
+    const looks = own.map((element) => ({ line: element.line, tag: element.tag, look: lookOf(element.classes, tokenValues) })).filter((item) => item.look.length >= 3);
+    // The Frame is drawn by the outer element, or by the next one when the outer one is only a full-screen layer.
+    const frame = frameOf(looks);
     const out = rendersOut.get(member.id) ?? [];
     const builtOn = out.map((edge) => edge.to).filter((id) => ids.has(id));
     const primitives = out.map((edge) => nodes.get(edge.to)).filter((target) => target && !ids.has(target.id)).map((target) => target.name).sort();
@@ -113,7 +83,7 @@ for (const family of families) {
       callSites: member.callSites, screens: member.screens, hasStory: member.hasStory, loc: node?.data?.loc ?? null,
       props: (member.props ?? []).filter((name) => !["children", "className"].includes(name)),
       builtOn, usedByMembers: usedBy.filter((id) => ids.has(id)), usedBy: usedBy.length, primitives,
-      frame, inner: looks.filter((item) => item !== frame && !(isLayer(item) && item === looks[0])), styledElements: looks.length,
+      frame, inner: looks.filter((item) => item !== frame && !(isLayer(item.look) && item === looks[0])), styledElements: looks.length,
     };
   });
 
@@ -310,7 +280,7 @@ lines.push(
   "- Only elements with three static classes or more are compared.",
   "- Two members of a look-alike group draw the same Frame; whether they behave alike (focus trap, closing, scroll) is for the judging agent to read.",
   "- \"Content only\" says a member draws no styled element of its own. It can still hold logic (a form, a request) that must live somewhere after a rebuild.",
-  `- Families under ${MIN_MEMBERS} components are left to \`/dr-components\` (Project settings, \`thresholds.consolidateMinMembers\`).`,
+  `- Families under ${MIN_MEMBERS} components are left to the Duplicate candidates of the components audit (Project settings, \`thresholds.consolidateMinMembers\`).`,
   "",
 );
 const reportFile = path.join(run.dir, "reports", "consolidate.md");

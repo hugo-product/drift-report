@@ -218,6 +218,7 @@ for (const family of familyNames) {
     if (have.length < MEMBERS_NEEDED || !lack.length || have.length / group.length < SHARE_NEEDED) continue;
     findings.push(finding({
       kind: "state-inconsistent",
+      idKey: `family:${family}|state:${state}`, // the members that lack the state change as they are fixed; the question stays the same
       title: `${have.length} of ${group.length} ${plural(family)} handle "${state}"; ${listNames(lack)} ${lack.length === 1 ? "does" : "do"} not`,
       subject: [...lack.map((member) => member.component.id), `state:${state}`], // the state keeps two findings on the same members apart
       zone: countBy(lack, (member) => member.component.zone)[0][0],
@@ -358,7 +359,7 @@ const report = [
   "- A class string built at run time (`bg-${tone}`) is not seen, and neither are styles written in CSS files.",
   "- A prop passed through a spread or built at run time is counted, not resolved.",
   "- The Family comes from the component's name; a component named differently from what it is lands in the wrong family, or in none.",
-  "- A story counts as showing a state when its name contains the state word or its args set the matching prop; what the story really renders is checked by dr-render.",
+  "- A story counts as showing a state when its name contains the state word or its args set the matching prop; what the story really renders is not checked.",
   "",
 ].join("\n");
 writeText(path.join(run.dir, "reports", "states.md"), report);

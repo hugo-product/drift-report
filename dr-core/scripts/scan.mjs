@@ -10,10 +10,10 @@ import fs from "node:fs";
 import path from "node:path";
 import {
   DR_DIR, projectRoot, loadSettings, loadTypeScript, git, walk, matchesAny, zoneOf, isReadOnly,
-  writeJson, runsDir, splitClass, tokenizeClasses, dirtyState,
+  writeJson, runsDir, splitClass, tokenizeClasses, dirtyState, importRules,
 } from "./lib.mjs";
 
-const SCANNER_VERSION = 1;
+const SCANNER_VERSION = 2;
 const root = projectRoot();
 const settings = loadSettings(root);
 const ts = loadTypeScript(root);
@@ -34,15 +34,14 @@ const fileSet = new Set(allFiles);
 
 // ---- Import resolution ------------------------------------------------------
 
-const tsconfig = (() => {
-  const file = path.join(root, "tsconfig.json");
-  if (!fs.existsSync(file)) return {};
-  return ts.readConfigFile(file, ts.sys.readFile).config?.compilerOptions ?? {};
-})();
-const baseUrl = tsconfig.baseUrl ?? ".";
-const aliasRules = Object.entries(tsconfig.paths ?? {})
-  .map(([pattern, targets]) => ({ pattern, targets }))
-  .sort((a, b) => b.pattern.length - a.pattern.length);
+// How an import is resolved: tsconfig or jsconfig (through `extends`), then the
+// `aliases` of the Project settings (see importRules in lib.mjs).
+const { baseUrl, aliasRules } = importRules(root, settings, ts);
+// The first folder of each source directory: a bare import that starts with one of
+// them ("components/ui/button") is the project's own code, not a package.
+const sourceRoots = new Set((settings.sourceDirs ?? []).map((dir) => dir.split("/")[0]).filter(Boolean));
+const unresolved = []; // { file, spec }: imports of the project's own code that lead to no file
+let internalImports = 0;
 
 const RESOLVE_SUFFIXES = ["", ".tsx", ".ts", ".jsx", ".js", ".mjs", "/index.tsx", "/index.ts", "/index.jsx", "/index.js"];
 const existsCache = new Map();
@@ -66,28 +65,46 @@ function tryFile(rel) {
   }
   return null;
 }
-function resolveImport(spec, fromFile) {
-  if (spec.startsWith(".")) return tryFile(path.posix.join(path.posix.dirname(fromFile), spec));
-  for (const { pattern, targets } of aliasRules) {
+function resolveSpec(rawSpec, fromFile) {
+  const spec = rawSpec.replace(/\?.*$/, ""); // "./icon.svg?react"
+  if (spec.startsWith(".")) return { internal: true, hit: tryFile(path.posix.join(path.posix.dirname(fromFile), spec)) };
+  for (const { pattern, targets, base } of aliasRules) {
     const star = pattern.indexOf("*");
     if (star < 0) {
       if (spec !== pattern) continue;
       for (const target of targets) {
-        const hit = tryFile(path.posix.join(baseUrl, target));
-        if (hit) return hit;
+        const hit = tryFile(path.posix.join(base, target));
+        if (hit) return { internal: true, hit };
       }
-    } else {
-      const prefix = pattern.slice(0, star);
-      const suffix = pattern.slice(star + 1);
-      if (!spec.startsWith(prefix) || !spec.endsWith(suffix)) continue;
-      const middle = spec.slice(prefix.length, spec.length - suffix.length);
-      for (const target of targets) {
-        const hit = tryFile(path.posix.join(baseUrl, target.replace("*", middle)));
-        if (hit) return hit;
-      }
+      return { internal: true, hit: null };
     }
+    const prefix = pattern.slice(0, star);
+    const suffix = pattern.slice(star + 1);
+    if (!spec.startsWith(prefix) || !spec.endsWith(suffix)) continue;
+    const middle = spec.slice(prefix.length, spec.length - suffix.length);
+    for (const target of targets) {
+      const hit = tryFile(path.posix.join(base, target.replace("*", middle)));
+      if (hit) return { internal: true, hit };
+    }
+    // A catch-all pattern ("*") also matches every package: only a pattern with a prefix says "own code".
+    if (prefix) return { internal: true, hit: null };
   }
-  return null; // an external package
+  // With a baseUrl, a bare import is looked up from it before node_modules.
+  if (baseUrl) {
+    const hit = tryFile(path.posix.join(baseUrl, spec));
+    if (hit) return { internal: true, hit };
+  }
+  // No rule matched. "@/x", "~/x", "#x" and "components/x" are still the project's own code.
+  const looksOwn = /^(@\/|~\/|#)/.test(spec) || sourceRoots.has(spec.split("/")[0]);
+  return { internal: looksOwn, hit: null };
+}
+function resolveImport(spec, fromFile) {
+  const { internal, hit } = resolveSpec(spec, fromFile);
+  if (internal) {
+    internalImports += 1;
+    if (!hit) unresolved.push({ file: fromFile, spec });
+  }
+  return hit; // null: an external package, or own code that could not be found
 }
 
 // ---- Small AST helpers ------------------------------------------------------
@@ -156,7 +173,8 @@ const arbitraryUses = []; // { file, line, token }
 
 function scanCode(file) {
   const text = fs.readFileSync(path.join(root, file), "utf8");
-  const kind = file.endsWith("x") ? ts.ScriptKind.TSX : ts.ScriptKind.TS;
+  // A .js or .mjs file may hold JSX (a .ts file may not: `<T>x` is a cast there).
+  const kind = /\.tsx$/.test(file) ? ts.ScriptKind.TSX : /\.ts$/.test(file) ? ts.ScriptKind.TS : ts.ScriptKind.JSX;
   const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, kind);
   const mod = {
     file,
@@ -168,6 +186,8 @@ function scanCode(file) {
     locals: new Map(), // top-level name -> declaration node
     components: [], // { name, exportName, line, props, extends, variantsOf }
     cva: {}, // variable name -> { variantName: [values] }
+    cvaBase: {}, // variable name -> the node that holds the classes every variant shares
+    cvaDefaults: {}, // variable name -> { variantName: default value }
     usages: [], // { name, line, props, spread, owner }
     varUses: {}, // "--token" -> count (var(--x) in classes, strings and styles)
     story: null,
@@ -285,8 +305,26 @@ function scanCode(file) {
     if (!ts.isVariableDeclaration?.(declaration) || !declaration.initializer || !ts.isCallExpression(declaration.initializer)) continue;
     const call = declaration.initializer;
     if (!ts.isIdentifier(call.expression) || !["cva", "tv"].includes(call.expression.text)) continue;
+    // The classes every variant shares: cva("base …", {…}) or tv({ base: "…" }).
+    const first = call.arguments[0];
+    const baseNode = first && (ts.isStringLiteral(first) || ts.isNoSubstitutionTemplateLiteral(first) || ts.isArrayLiteralExpression(first))
+      ? first
+      : first && ts.isObjectLiteralExpression(first)
+        ? first.properties.find((p) => ts.isPropertyAssignment(p) && p.name?.getText(sf) === "base")?.initializer ?? null
+        : null;
+    if (baseNode) mod.cvaBase[name] = baseNode;
     const config = call.arguments.find((arg) => ts.isObjectLiteralExpression(arg) && arg.properties.some((p) => p.name?.getText(sf) === "variants"));
     if (!config) continue;
+    const defaultsProp = config.properties.find((p) => p.name?.getText(sf) === "defaultVariants");
+    if (defaultsProp && ts.isPropertyAssignment(defaultsProp) && ts.isObjectLiteralExpression(defaultsProp.initializer)) {
+      const chosen = {};
+      for (const property of defaultsProp.initializer.properties) {
+        if (!ts.isPropertyAssignment(property)) continue;
+        const literal = literalOf(property.initializer);
+        if (literal !== undefined) chosen[property.name.getText(sf).replace(/^["']|["']$/g, "")] = literal;
+      }
+      mod.cvaDefaults[name] = chosen;
+    }
     const variantsProp = config.properties.find((p) => p.name?.getText(sf) === "variants");
     if (!variantsProp || !ts.isPropertyAssignment(variantsProp) || !ts.isObjectLiteralExpression(variantsProp.initializer)) continue;
     const map = {};
@@ -312,7 +350,7 @@ function scanCode(file) {
   // Components: exported, capitalised, and rendering JSX.
   const exportedLocals = new Map();
   for (const [exported, local] of mod.exports) if (!exportedLocals.has(local)) exportedLocals.set(local, exported);
-  if (/\.(tsx|jsx)$/.test(file)) {
+  if (/\.(tsx|jsx|js|mjs)$/.test(file)) {
     for (const [local, exported] of exportedLocals) {
       const declaration = mod.locals.get(local);
       if (!declaration) continue;
@@ -327,17 +365,81 @@ function scanCode(file) {
       if (unwrapped) {
         const propsType = unwrapped.typeArgs?.[1] ?? unwrapped.typeArgs?.[0] ?? unwrapped.fn.parameters?.[0]?.type;
         const useType = unwrapped.typeArgs?.length === 1 ? unwrapped.typeArgs[0] : propsType;
-        membersOf(unwrapped.fn.parameters?.[0]?.type ?? useType, acc);
+        // `const X: React.FC<Props> = (props) => …` types the props on the variable, not the parameter.
+        const annotated = ts.isVariableDeclaration?.(declaration) && declaration.type && ts.isTypeReferenceNode(declaration.type) ? declaration.type.typeArguments?.[0] : null;
+        membersOf(unwrapped.fn.parameters?.[0]?.type ?? useType ?? annotated, acc);
       }
       for (const cvaName of acc.variantsOf) {
         for (const [variant, values] of Object.entries(mod.cva[cvaName] ?? {})) {
           if (!acc.props.some((prop) => prop.name === variant)) acc.props.push({ name: variant, optional: true, type: "variant", values });
         }
       }
+      // The value a prop takes when a call site leaves it out: `{ size = "md" }` in the
+      // parameter or in a destructuring of it at the top of the body, then cva's defaultVariants.
+      const defaultsFound = new Map();
+      const readDefaults = (pattern) => {
+        if (!pattern || !ts.isObjectBindingPattern(pattern)) return;
+        for (const element of pattern.elements) {
+          if (!element.initializer || element.dotDotDotToken) continue;
+          const propName = (element.propertyName ?? element.name).getText(sf).replace(/^["']|["']$/g, "");
+          const literal = literalOf(element.initializer);
+          if (literal !== undefined && !defaultsFound.has(propName)) defaultsFound.set(propName, literal);
+        }
+      };
+      if (unwrapped) {
+        const param = unwrapped.fn.parameters?.[0];
+        readDefaults(param?.name);
+        if (param && ts.isIdentifier(param.name) && unwrapped.fn.body && ts.isBlock(unwrapped.fn.body)) {
+          for (const statement of unwrapped.fn.body.statements) {
+            if (!ts.isVariableStatement(statement)) continue;
+            for (const inner of statement.declarationList.declarations) {
+              if (inner.initializer && ts.isIdentifier(inner.initializer) && inner.initializer.text === param.name.text) readDefaults(inner.name);
+            }
+          }
+        }
+      }
+      for (const cvaName of acc.variantsOf) for (const [variant, value] of Object.entries(mod.cvaDefaults[cvaName] ?? {})) if (!defaultsFound.has(variant)) defaultsFound.set(variant, value);
+      for (const prop of acc.props) if (defaultsFound.has(prop.name)) prop.default = defaultsFound.get(prop.name);
       mod.components.push({ name: displayName, exportName: exported, local, line: lineOf(sf, declaration), props: acc.props, extends: acc.extends, variantsOf: acc.variantsOf });
     }
   }
   const componentLocals = new Set(mod.components.map((component) => component.local));
+
+  // Classes that reach a `className` through a name instead of being written in it:
+  // a constant (`const base = "rounded-md px-4"`), a map (`TONES[tone]`), or a cva/tv
+  // recipe (`buttonVariants({ size })`). Only names declared at the top of this file are followed.
+  // `base` holds the classes the element always gets; the classes of a map are counted
+  // for the file (so a token used there is seen as used) but belong to no single element.
+  const literalTokens = (literal) => {
+    addClasses(literal);
+    return tokenizeClasses(literal.text ?? "");
+  };
+  const classesBehind = (expression) => {
+    const base = [];
+    let followed = false;
+    const seen = new Set();
+    const look = (node) => {
+      if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && mod.cvaBase[node.expression.text]) {
+        followed = true;
+        for (const literal of stringsIn(mod.cvaBase[node.expression.text])) base.push(...literalTokens(literal));
+      } else if (ts.isIdentifier(node) && !seen.has(node.text) && !(ts.isPropertyAccessExpression(node.parent) && node.parent.name === node)) {
+        seen.add(node.text);
+        const declaration = mod.locals.get(node.text);
+        let value = declaration && ts.isVariableDeclaration?.(declaration) ? declaration.initializer : null;
+        while (value && (ts.isAsExpression(value) || ts.isSatisfiesExpression?.(value) || ts.isParenthesizedExpression(value))) value = value.expression;
+        if (value && (ts.isStringLiteral(value) || ts.isNoSubstitutionTemplateLiteral(value))) {
+          followed = true;
+          base.push(...literalTokens(value));
+        } else if (value && (ts.isObjectLiteralExpression(value) || ts.isArrayLiteralExpression(value))) {
+          followed = true;
+          for (const literal of stringsIn(value)) literalTokens(literal);
+        }
+      }
+      ts.forEachChild(node, look);
+    };
+    look(expression);
+    return { base, followed };
+  };
 
   // Walk everything: JSX usages, classes, raw values, inline styles.
   const ownerStack = [];
@@ -389,6 +491,8 @@ function scanCode(file) {
               if (/^(class|className)$/.test(attrName)) staticClasses.push(...tokens);
             }
             if (!ts.isStringLiteral(init.expression) && !ts.isNoSubstitutionTemplateLiteral(init.expression)) dynamicClass = true;
+            const behind = classesBehind(init.expression);
+            if (/^(class|className)$/.test(attrName)) staticClasses.push(...behind.base);
           }
         } else if (attrName === "style" && attribute.initializer && ts.isJsxExpression(attribute.initializer) && attribute.initializer.expression && ts.isObjectLiteralExpression(attribute.initializer.expression)) {
           const styleProps = {};
@@ -400,7 +504,7 @@ function scanCode(file) {
           inlineStyles.push({ file, line: lineOf(sf, node), props: styleProps });
         }
       }
-      if (staticClasses.length >= 3) elements.push({ file, line: lineOf(sf, node), tag, classes: staticClasses, dynamic: dynamicClass });
+      if (staticClasses.length >= 3) elements.push({ file, line: lineOf(sf, node), tag, classes: staticClasses, dynamic: dynamicClass, owner: ownerStack[0] ?? null });
       if (/^[A-Z]/.test(rootName)) {
         delete props.className;
         delete props.key;
@@ -489,10 +593,37 @@ for (const file of codeFiles) {
   }
 }
 
+// ---- Imports that lead nowhere ------------------------------------------------
+
+// An import of the project's own code that resolves to no file breaks the link to
+// what it imports: the components behind it lose their call sites and come out as
+// "unused". A few are normal (a generated file, a deleted one); many mean the scan
+// does not know an alias, and every count after it would be wrong, so it stops.
+const UNRESOLVED_SHARE = 0.05;
+const unresolvedShare = internalImports ? unresolved.length / internalImports : 0;
+if (unresolved.length) {
+  const bySpec = new Map();
+  for (const item of unresolved) if (!bySpec.has(item.spec)) bySpec.set(item.spec, item.file);
+  const sample = [...bySpec].slice(0, 8).map(([spec, file]) => `  ${spec}   (from ${file})`).join("\n");
+  const share = `${unresolved.length} of ${internalImports} imports of the project's own code lead to no file (${Math.round(unresolvedShare * 100)}%)`;
+  if (unresolved.length >= 3 && unresolvedShare > UNRESOLVED_SHARE && !process.argv.includes("--allow-unresolved")) {
+    process.stderr.write([
+      `dr-scan: stopped. ${share}. Components reached only through them would be reported as unused.`,
+      sample,
+      "The usual cause is an alias the scan does not know: one set in a bundler config instead of tsconfig.json or jsconfig.json.",
+      `Add it to ${DR_DIR}/settings.json, in the shape of tsconfig "paths" from the project root, for example "aliases": { "@/*": ["src/*"] }, then scan again.`,
+      "To scan anyway, pass --allow-unresolved.",
+      "",
+    ].join("\n"));
+    process.exit(1);
+  }
+  process.stderr.write(`dr-scan: unresolved ${share}:\n${sample}\n`);
+}
+
 // ---- Screens ----------------------------------------------------------------
 
 const screenSettings = settings.screens ?? { kind: "none" };
-const SCREEN_SUPPORT = /\/(layout|template|loading|error|not-found|default)\.(tsx|jsx)$/;
+const SCREEN_SUPPORT = /\/(layout|template|loading|error|not-found|default)\.(tsx|jsx|js)$/;
 function routeOf(file) {
   const rel = path.posix.dirname(file).slice(screenSettings.dir.length).replace(/^\//, "");
   const segments = rel.split("/").filter((segment) => segment && !/^\(.*\)$/.test(segment) && !segment.startsWith("@") && !segment.startsWith("_"));
@@ -502,7 +633,7 @@ const screens = []; // { file, route, kind }
 if (screenSettings.kind === "next-app") {
   for (const file of codeFiles) {
     if (!file.startsWith(`${screenSettings.dir}/`)) continue;
-    if (/\/page\.(tsx|jsx)$/.test(file)) screens.push({ file, route: routeOf(file), kind: "page" });
+    if (/\/page\.(tsx|jsx|js)$/.test(file)) screens.push({ file, route: routeOf(file), kind: "page" });
     else if (SCREEN_SUPPORT.test(file)) screens.push({ file, route: routeOf(file), kind: path.basename(file).replace(/\..*$/, "") });
   }
 } else if (screenSettings.kind === "globs") {
@@ -679,29 +810,41 @@ for (const screen of screens) {
 // Reach is counted per component: the screens of whatever renders it, followed up
 // the render edges to a screen file or a module a screen imports. The per-file count
 // (every component of a reached file counts as reached) is kept as `fileScreens`.
-const renderedBy = new Map(); // component id -> [ids that render it]
+// Route sets are pushed down the render edges until nothing changes, so a component
+// reached through many paths is worked out once (a walk up from each component
+// revisits every shared path and grows with the depth of the tree).
+const routesById = new Map();
+const routesFor = (id) => {
+  if (!routesById.has(id)) routesById.set(id, new Set());
+  return routesById.get(id);
+};
+const rendersTo = new Map(); // id -> [component ids it renders]
 for (const edge of renderEdges.values()) {
-  if (!renderedBy.has(edge.to)) renderedBy.set(edge.to, []);
-  renderedBy.get(edge.to).push(edge.from);
+  if (!rendersTo.has(edge.from)) rendersTo.set(edge.from, []);
+  rendersTo.get(edge.from).push(edge.to);
 }
-const routesMemo = new Map();
-function routesOf(id, trail = new Set()) {
-  if (routesMemo.has(id)) return routesMemo.get(id);
-  if (trail.has(id)) return new Set();
-  trail.add(id);
-  const routes = new Set();
-  if (id.startsWith("c:")) {
-    for (const from of renderedBy.get(id) ?? []) for (const route of routesOf(from, trail)) routes.add(route);
-    // A component declared in a routing file is drawn by the router, not by a tag.
-    const file = id.slice(2).split("#")[0];
-    if (screenFiles.has(file)) for (const route of reachByFile.get(file) ?? []) routes.add(route);
-  } else if (id.startsWith("s:") || id.startsWith("m:")) {
-    for (const route of reachByFile.get(id.slice(2)) ?? []) routes.add(route);
+const pending = [];
+const seed = (id, file) => {
+  const routes = reachByFile.get(file);
+  if (!routes?.size) return;
+  const own = routesFor(id);
+  for (const route of routes) own.add(route);
+  pending.push(id);
+};
+for (const from of rendersTo.keys()) if (from.startsWith("s:") || from.startsWith("m:")) seed(from, from.slice(2));
+// A component declared in a routing file is drawn by the router, not by a tag.
+for (const node of componentNodes.values()) if (screenFiles.has(node.file)) seed(node.id, node.file);
+while (pending.length) {
+  const from = pending.pop();
+  const routes = routesById.get(from);
+  for (const to of rendersTo.get(from) ?? []) {
+    const target = routesFor(to);
+    const before = target.size;
+    for (const route of routes) target.add(route);
+    if (target.size > before) pending.push(to);
   }
-  trail.delete(id);
-  if (!trail.size) routesMemo.set(id, routes);
-  return routes;
 }
+const routesOf = (id) => routesById.get(id) ?? new Set();
 for (const node of componentNodes.values()) {
   const routes = routesOf(node.id);
   node.data.screens = routes.size;
@@ -884,6 +1027,7 @@ const counts = {
   storyFiles: nodes.filter((node) => node.kind === "story").length,
   stories: nodes.filter((node) => node.kind === "story").reduce((sum, node) => sum + node.data.stories.length, 0),
   tokens: tokenFacts.length, edges: edges.length,
+  ownImports: internalImports, unresolvedImports: unresolved.length,
 };
 // The uncommitted files are listed, with a hash each, so that a later run can tell what changed
 // even when the work was never committed between the two.
@@ -902,6 +1046,7 @@ writeJson(path.join(runDir, "facts", "elements.json"), { elements });
 writeJson(path.join(runDir, "facts", "files.json"), {
   files: codeFiles.map((file) => ({ file, zone: zoneOf(file, settings), screens: reachByFile.get(file)?.size ?? 0 })),
   imports: Object.fromEntries([...fileEdges].map(([file, targets]) => [file, [...targets].sort()])),
+  unresolved: unresolved.slice(0, 500),
 });
 
 process.stdout.write(`${JSON.stringify({ run: runId, dir: path.relative(root, runDir), counts }, null, 1)}\n`);
