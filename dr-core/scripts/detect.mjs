@@ -25,8 +25,13 @@ if (!has("react")) notes.push("React was not found. The scan reads JSX/TSX; othe
 
 // Styling.
 let styling = "unknown";
-const tailwind = deps.tailwindcss ?? "";
-if (tailwind) styling = /(^|[^\d])4\./.test(tailwind) ? "tailwind-v4" : "tailwind-v3";
+// The installed version first, then the declared range: its first number is the major
+// ("^4", "~4.1.0", ">=4 <5", "4.0.0-beta.1"). A CSS entry that imports "tailwindcss"
+// or declares @theme is v4 whatever the range says (a "latest" or a workspace tag).
+const installedTailwind = readJson(path.join(root, "node_modules", "tailwindcss", "package.json"), {}).version ?? "";
+const tailwind = installedTailwind || deps.tailwindcss || (has("@tailwindcss/postcss") || has("@tailwindcss/vite") ? "4" : "");
+const tailwindMajor = Number(/\d+/.exec(tailwind)?.[0] ?? NaN);
+if (tailwind) styling = tailwindMajor >= 4 || has("@tailwindcss/postcss") || has("@tailwindcss/vite") ? "tailwind-v4" : "tailwind-v3";
 else if (has("styled-components") || has("@emotion/react")) styling = "css-in-js";
 else if (has("@vanilla-extract/css")) styling = "vanilla-extract";
 if (!styling.startsWith("tailwind")) notes.push(`Styling looks like "${styling}". Class-based checks (tokens, scales, patterns) are written for Tailwind and will find little here.`);
@@ -68,7 +73,16 @@ const tokenFiles = cssFiles
   })
   .filter((entry) => entry.declarations >= 5 || entry.theme)
   .sort((a, b) => b.declarations - a.declarations);
-if (exists("tailwind.config.ts") || exists("tailwind.config.js")) notes.push("A tailwind.config file exists. Tokens defined there (theme.extend) are not read by the scan; only CSS custom properties are.");
+const tailwindConfig = ["tailwind.config.ts", "tailwind.config.js", "tailwind.config.mjs", "tailwind.config.cjs"].find(exists);
+if (tailwindConfig) {
+  // In v4 a config file is loaded only through an @config line in a CSS file.
+  const loaded = styling !== "tailwind-v4" || cssFiles.some((file) => /@config\b/.test(fs.readFileSync(path.join(root, file), "utf8")));
+  notes.push(
+    loaded
+      ? `${tailwindConfig} exists. Tokens defined there (theme.extend) are not read by the scan; only CSS custom properties are.`
+      : `${tailwindConfig} exists but no CSS file loads it with @config, so Tailwind 4 ignores it: what it declares (theme.extend) is not in the build either.`,
+  );
+}
 
 // Zones: a first guess from the top-level folders, for the owner to rename.
 const zones = [];
