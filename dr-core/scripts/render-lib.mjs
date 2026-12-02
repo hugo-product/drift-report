@@ -40,6 +40,15 @@ function hookRequire(root, settings, ts) {
     const original = Module._extensions[ext] ?? Module._extensions[".js"];
     Module._extensions[ext] = (module, filename) => (inProject(filename) ? compile(module, filename) : original(module, filename));
   }
+  // Node tries extensions in the order of Module._extensions, where .json comes before the
+  // ones added above: `./fallback-map` would load fallback-map.json beside fallback-map.ts.
+  // Move .json and .node to the end, so the project's own source is found first.
+  for (const ext of [".json", ".node"]) {
+    const handler = Module._extensions[ext];
+    if (!handler) continue;
+    delete Module._extensions[ext];
+    Module._extensions[ext] = handler;
+  }
 
   // Aliases ("@/components/ui/button") and bare imports under a baseUrl.
   const { baseUrl, aliasRules } = importRules(root, settings, ts);
@@ -215,6 +224,14 @@ export function renderComponents({ root, runDir, settings, only = null, variants
   const renders = [];
   const quiet = { error: console.error, warn: console.warn, log: console.log };
   console.error = console.warn = console.log = () => {};
+  // Drawing never reaches the network. A file or a component that fetches as it loads or
+  // renders (an async server component) would call the project's real backend: every
+  // request waits forever instead, so neither a response nor an error comes back.
+  const network = { fetch: globalThis.fetch, WebSocket: globalThis.WebSocket, EventSource: globalThis.EventSource };
+  globalThis.fetch = () => new Promise(() => {});
+  for (const name of ["WebSocket", "EventSource"]) {
+    if (network[name]) globalThis[name] = class { constructor() { throw new Error(`${name} is blocked while drawing`); } };
+  }
   try {
     for (const node of components) {
       const base = { id: node.id, name: node.name };
@@ -255,6 +272,7 @@ export function renderComponents({ root, runDir, settings, only = null, variants
     }
   } finally {
     Object.assign(console, quiet);
+    for (const [name, value] of Object.entries(network)) if (value !== undefined) globalThis[name] = value;
   }
   const usualRenders = renders.filter((render) => render.label === "usual");
   return {
@@ -330,6 +348,35 @@ export async function buildCss({ root, settings, runDir, classes }) {
     }
   }
   return { css: "", why: "No Tailwind was found in the project's node_modules, so the renders have no styles." };
+}
+
+// Runs `fn` (drawing, then building the CSS) with the project's own output silenced: its
+// logger or a stray print would otherwise land in the script's stdout, before the one
+// line of JSON the skill reads. A logger such as pino writes to the file descriptor
+// itself, so fs.write and fs.writeSync on 1 and 2 are held too, not only process.stdout.
+export async function quietly(fn) {
+  const held = { stdout: process.stdout.write, stderr: process.stderr.write, writeSync: fs.writeSync, write: fs.write };
+  const standard = (fd) => fd === 1 || fd === 2;
+  const size = (buffer) => (typeof buffer === "string" ? Buffer.byteLength(buffer) : buffer?.length ?? 0);
+  process.stdout.write = process.stderr.write = (chunk, encoding, callback) => {
+    const done = typeof encoding === "function" ? encoding : callback;
+    if (typeof done === "function") done();
+    return true;
+  };
+  fs.writeSync = (fd, buffer, ...rest) => (standard(fd) ? size(buffer) : held.writeSync.call(fs, fd, buffer, ...rest));
+  fs.write = (fd, buffer, ...rest) => {
+    if (!standard(fd)) return held.write.call(fs, fd, buffer, ...rest);
+    const done = rest.findLast((arg) => typeof arg === "function");
+    if (done) process.nextTick(done, null, size(buffer), buffer);
+  };
+  try {
+    return await fn();
+  } finally {
+    process.stdout.write = held.stdout;
+    process.stderr.write = held.stderr;
+    fs.writeSync = held.writeSync;
+    fs.write = held.write;
+  }
 }
 
 // Every class name carried by a piece of HTML.
